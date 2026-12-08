@@ -119,6 +119,14 @@ UI_PREVIEW_COLUMNS = [
 ]
 
 
+def _row_get(row: sqlite3.Row, col_map: dict[str, str], name: str, default: object = "") -> object:
+    actual = col_map.get(name.lower())
+    if actual is None:
+        return default
+    val = row[actual]
+    return default if val is None else val
+
+
 def _compute_report_records(
     reader: DatabaseReader,
     partyno: str,
@@ -131,16 +139,20 @@ def _compute_report_records(
     if not partyno:
         return [], 0, ""
 
-    conditions = ['s."SALE" = ?']
-    params: list[object] = ["N"]
+    conditions: list[str] = []
+    params: list[object] = []
 
     try:
         num_val = float(partyno)
-        conditions.append('(s."PARTYNO" = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)')
-        params.extend([num_val, f"%{partyno}%"])
+        conditions.append(
+            '(s."PARTYNO" = ? OR TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
+        )
+        params.extend([num_val, partyno, f"%{partyno}%"])
     except ValueError:
-        conditions.append('CAST(s."PARTYNO" AS TEXT) LIKE ?')
-        params.append(f"%{partyno}%")
+        conditions.append(
+            '(TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
+        )
+        params.extend([partyno, f"%{partyno}%"])
 
     from_date = from_date.strip()
     to_date = to_date.strip()
@@ -167,16 +179,20 @@ def _compute_report_records(
         ).fetchone()
         customer_name = cust_row[0] if cust_row else ""
 
+        im_cols = {r[1].lower(): r[1] for r in conn.execute('PRAGMA table_info("ITEM_MAST");').fetchall()}
+        im_select = ", ".join(
+            f'im."{im_cols[c]}" AS "_im_{c}"' if c in im_cols else f"NULL AS \"_im_{c}\""
+            for c in ("itemname", "mhpcs", "mhrate")
+        )
+        order_expr = f'im."{im_cols["itemname"]}", s."TAG"' if "itemname" in im_cols else 's."ITEMNO", s."TAG"'
+
         stock_rows = conn.execute(
             f"""
-            SELECT
-                s."ITEMNO", s."TAG", s."PCS", s."GRWT", s."NTWT", s."GOLDWT",
-                s."DESC1", s."huidno1", s."huidno2", s."custcode",
-                im."ITEMNAME", im."MHPCS", im."MHRATE"
+            SELECT s.*, {im_select}
             FROM "STOCK" s
             JOIN "ITEM_MAST" im ON TRIM(s."ITEMNO") = TRIM(im."ITEMNO")
             {where_sql}
-            ORDER BY im."ITEMNAME", s."TAG";
+            ORDER BY {order_expr};
             """,
             params,
         ).fetchall()
@@ -184,23 +200,31 @@ def _compute_report_records(
         if not stock_rows:
             return [], 0, customer_name
 
+        stock_col_map = {k.lower(): k for k in stock_rows[0].keys()}
+
         custcodes = {str(r["custcode"] or "").strip() for r in stock_rows}
         placeholders = ",".join("?" for _ in custcodes)
 
         wsmc_map: dict[tuple[str, str], tuple[float, float, float, str, str]] = {}
-        for wr in conn.execute(
-            'SELECT "ACT_CODE", "GROUPDESC", "WSPER", "WS_RATE", "MAKING_RATE", "MAKING_GR_NT", "WS_GR_NT" '
-            f'FROM "CUST_WSMC" WHERE TRIM("ACT_CODE") IN ({placeholders});',
+        wsmc_rows = conn.execute(
+            f'SELECT * FROM "CUST_WSMC" WHERE TRIM("ACT_CODE") IN ({placeholders});',
             list(custcodes),
-        ).fetchall():
-            key = (str(wr["ACT_CODE"] or "").strip(), str(wr["GROUPDESC"] or "").strip().upper())
-            wsmc_map[key] = (
-                float(wr["WSPER"] or 0),
-                float(wr["WS_RATE"] or 0),
-                float(wr["MAKING_RATE"] or 0),
-                str(wr["MAKING_GR_NT"] or "").strip().upper(),
-                str(wr["WS_GR_NT"] or "").strip().upper(),
-            )
+        ).fetchall()
+        if wsmc_rows:
+            wsmc_col_map = {k.lower(): k for k in wsmc_rows[0].keys()}
+            for wr in wsmc_rows:
+                act_code = str(_row_get(wr, wsmc_col_map, "ACT_CODE", "")).strip()
+                item_key = str(
+                    _row_get(wr, wsmc_col_map, "GROUPDESC", "")
+                    or _row_get(wr, wsmc_col_map, "ITEMNO", "")
+                ).strip().upper()
+                wsmc_map[(act_code, item_key)] = (
+                    float(_row_get(wr, wsmc_col_map, "WSPER", 0.0)),
+                    float(_row_get(wr, wsmc_col_map, "WS_RATE", 0.0)),
+                    float(_row_get(wr, wsmc_col_map, "MAKING_RATE", 0.0)),
+                    str(_row_get(wr, wsmc_col_map, "MAKING_GR_NT", "")).strip().upper(),
+                    str(_row_get(wr, wsmc_col_map, "WS_GR_NT", "")).strip().upper(),
+                )
 
         stonerate_map: dict[tuple[str, str], float] = {}
         for sr in conn.execute(
@@ -219,7 +243,7 @@ def _compute_report_records(
                    sm."STONEUNIT", sm."dstonegroup3"
             FROM "STOCK_STONE" ss
             JOIN "STONE_MAST" sm ON ss."SCODE" = sm."SITEMNO"
-            WHERE ss."SALE" = 'N' AND TRIM(ss."ITEMNO") IN ({it_ph})
+            WHERE TRIM(ss."ITEMNO") IN ({it_ph})
             ORDER BY sm."dstonegroup3";
             """,
             item_list,
@@ -232,23 +256,23 @@ def _compute_report_records(
     max_stones = 0
 
     for r in stock_rows:
-        itemno = str(r["ITEMNO"] or "").strip()
-        tag = r["TAG"]
+        itemno = str(_row_get(r, stock_col_map, "ITEMNO", "")).strip()
+        tag = _row_get(r, stock_col_map, "TAG", "")
         item_tag = f"{itemno}-{tag}"
         if item_tag in seen_keys:
             continue
         seen_keys.add(item_tag)
 
-        custcode = str(r["custcode"] or "").strip()
-        pcs = r["PCS"] or 0
-        grwt = float(r["GRWT"] or 0)
-        ntwt = float(r["NTWT"] or 0)
-        goldwt = float(r["GOLDWT"] or 0)
-        ourdesignno = r["DESC1"] or ""
-        huid1 = r["huidno1"] or ""
-        huid2 = r["huidno2"] or ""
-        mhpcs = float(r["MHPCS"] or 0)
-        mhrate = float(r["MHRATE"] or 0)
+        custcode = str(_row_get(r, stock_col_map, "custcode", "")).strip()
+        pcs = _row_get(r, stock_col_map, "PCS", 0)
+        grwt = float(_row_get(r, stock_col_map, "GRWT", 0.0))
+        ntwt = float(_row_get(r, stock_col_map, "NTWT", 0.0))
+        goldwt = float(_row_get(r, stock_col_map, "GOLDWT", 0.0))
+        ourdesignno = _row_get(r, stock_col_map, "DESC1", "")
+        huid1 = _row_get(r, stock_col_map, "huidno1", "")
+        huid2 = _row_get(r, stock_col_map, "huidno2", "")
+        mhpcs = float(_row_get(r, stock_col_map, "_im_mhpcs", 0.0))
+        mhrate = float(_row_get(r, stock_col_map, "_im_mhrate", 0.0))
 
         # Group stones first so NetWeight = GrossWeight - total_stone_carats / 5 (OLD .xls formula)
         stone_groups: list[tuple[object, ...]] = []
@@ -305,8 +329,13 @@ def _compute_report_records(
             bc_mc_val = round(goldwt * 300.0, 3)
             vtotal += bc_mc_val
 
-        # Making = MetalQty * 300 (OLD .xls: =Q5*300)
-        mc_val = round(gold_net_wt * 300.0, 2)
+        # Making (AB / ServiceItemID1Value):
+        # AJJ.xlsx: (NET WT * (WSPER - 92)%) * GoldRate2 when WSPER > 92, else NetWeight * 300
+        wsper = wsmc_map.get((custcode, itemno.upper()), (0.0, 0.0, 0.0, "", ""))[0]
+        if wsper > 92.0:
+            mc_val = round((gold_net_wt * ((wsper - 92.0) / 100.0)) * gold_rate2, 4)
+        else:
+            mc_val = round(gold_net_wt * 300.0, 2)
         vtotal += mc_val
 
         # PHM = MHPCS * MHRATE
@@ -346,6 +375,7 @@ def _compute_report_records(
                 "stones": stone_groups,
                 "stone_rates": stone_rates,
                 "_goldwt": goldwt,
+                "_wsper": wsper,
             }
         )
 
@@ -467,9 +497,13 @@ def export_sample_report_excel(
             row[24] = rec["SupplierItemGrossWt"]
             row[25] = f"=Y{row_idx}*{gold_rate3}"
 
-        # ServiceItemID1Value (Making) = MetalQty * 300  (OLD .xls: =Q5*300)
+        # ServiceItemID1Value (AB / MC VALUE): (NET WT * (WSPER - 92)%) * GoldRate2, or MetalQty * 300
         row[26] = rec["ServiceItemID1"]
-        row[27] = f"=Q{row_idx}*300"
+        wsper = rec["_wsper"]
+        if wsper > 92.0:
+            row[27] = f"=(G{row_idx}*({wsper}-92)%)*{gold_rate2}"
+        else:
+            row[27] = f"=Q{row_idx}*300"
 
         row[28] = rec["ServiceItemID2"]
         row[29] = rec["ServiceItemID2Value"]

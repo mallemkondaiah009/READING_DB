@@ -15,7 +15,6 @@ __pycache__/
 
 # Generated exports
 exports/
-*.xlsx
 *.csv
 
 # Build artifacts
