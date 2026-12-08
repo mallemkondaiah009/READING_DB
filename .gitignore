@@ -18,6 +18,11 @@ exports/
 *.xlsx
 *.csv
 
+# Build artifacts
+build/
+dist/
+*.spec
+
 # IDE / OS
 .vscode/
 .idea/
