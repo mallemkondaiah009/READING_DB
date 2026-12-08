@@ -1,4 +1,4 @@
-"""VB6-compatible Sample Report query and Excel export service."""
+"""VB6-compatible Packing List report query and 210-column Excel export service."""
 
 from __future__ import annotations
 
@@ -7,53 +7,129 @@ from contextlib import closing
 from pathlib import Path
 
 import openpyxl
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 from db import DatabaseReader
 
-BASE_REPORT_COLUMNS = [
-    "ITEMNO",
-    "ITEM_TAG",
-    "OURDESIGNNO",
+
+def _build_packing_list_headers() -> list[str]:
+    """Return the exact 210-column headers from the Joy Packing List Excel template."""
+    headers = [
+        "PurchID",
+        "JobID",
+        "FGItemCode",
+        "JADesignCode",
+        "OrnamentPcs",
+        "GrossWeight",
+        "NetWeight",
+        "IGCertificateNum",
+        "AddWeight_ItemID",
+        "AddWeight_ItemIDWt",
+        "AddWtStoneItemID",
+        "AddWtStoneQty",
+        "PurchaseTotalCost",
+        "PTLMetalItemID1",
+        "PTLMetalIsPrimary",
+        "PTLMetalItemID1TransPur",
+        "PTLMetalItemID1Qty",
+        "PTLMetalItemID1Value",
+        "PTLMetalItemID2",
+        "PTLMetalItemID2Qty",
+        "PTLMetalItemID2TransPur",
+        "PTLMetalItemID2Value",
+        "SupplierAddWtItemID",
+        "SupplierAddWtTransPurity",
+        "SupplierItemGrossWt",
+        "SupplierItemValue",
+        "ServiceItemID1",
+        "ServiceItemID1Value",
+        "ServiceItemID2",
+        "ServiceItemID2Value",
+        "ServiceItemID3",
+        "ServiceItemID3Value",
+        "ServiceItemID4",
+        "ServiceItemID4Value",
+        "ServiceItemID5",
+        "ServiceItemID5Value",
+        "ServiceItemID6",
+        "ServiceItemID6Value",
+        "ServiceItemID7",
+        "ServiceItemID7Value",
+        "ServiceItemID8",
+        "ServiceItemID8Value",
+    ]
+    for idx in range(1, 21):
+        headers.extend(
+            [
+                f"PTLStoneItemID{idx}Stone",
+                f"PTLStoneItemID{idx}Clarity",
+                f"PTLStoneItemID{idx}Color",
+                f"PTLStoneItemID{idx}Shape",
+                f"PTLStoneItemID{idx}Carat",
+                f"PTLStoneItemID{idx}Nos",
+                f"PTLStoneItemID{idx}Cut",
+                f"PTLStoneItemID{idx}Value",
+            ]
+        )
+    headers.extend(
+        [
+            "HallMarking",
+            "KARIMONYTAGNO",
+            "ORN SIZE",
+            "ORDER SITE",
+            "ORDER REF ID",
+            "HUID1",
+            "HUID2",
+            "VEND DESIGN",
+        ]
+    )
+    return headers
+
+
+PACKING_LIST_HEADERS = _build_packing_list_headers()
+
+UI_PREVIEW_COLUMNS = [
+    "PurchID",
+    "JobID",
+    "FGItemCode",
+    "JADesignCode",
+    "OrnamentPcs",
+    "GrossWeight",
+    "NetWeight",
+    "PurchaseTotalCost",
+    "PTLMetalItemID1",
+    "PTLMetalIsPrimary",
+    "PTLMetalItemID1TransPur",
+    "PTLMetalItemID1Qty",
+    "PTLMetalItemID1Value",
+    "SupplierAddWtItemID",
+    "SupplierAddWtTransPurity",
+    "SupplierItemGrossWt",
+    "SupplierItemValue",
+    "ServiceItemID1",
+    "ServiceItemID1Value",
+    "ServiceItemID2",
+    "ServiceItemID2Value",
+    "ServiceItemID3",
+    "ServiceItemID3Value",
     "HUID1",
     "HUID2",
-    "PCS",
-    "GRWT",
-    "NTWT",
-    "TOTAL",
-    "METAL_TYPE",
-    "HALLMARK",
-    "PURITY",
-    "GOLD_NET_WT",
-    "GOLD_VAL",
-    "BC_TYPE",
-    "BC_PURITY",
-    "BC_WT",
-    "BC_GOLD_VAL",
-    "MC_CODE",
-    "MC_VAL",
-    "HM_CODE",
-    "HM_CHG",
-    "BC_MC_CODE",
-    "BC_MC_VAL",
-    "STONE_AMT",
+    "VEND DESIGN",
 ]
 
 
-def query_sample_report(
+def _compute_report_records(
     reader: DatabaseReader,
     partyno: str,
     from_date: str = "",
     to_date: str = "",
     gold_rate3: float = 0.0,
     gold_rate2: float = 0.0,
-    limit: int = 25,
-    offset: int = 0,
-) -> tuple[list[str], list[tuple], int, str]:
-    """Compute the VB6-style report rows for a given partyno from SQLite."""
+) -> tuple[list[dict], int, str]:
     partyno = partyno.strip()
     if not partyno:
-        return list(BASE_REPORT_COLUMNS), [], 0, ""
+        return [], 0, ""
 
     conditions = ['s."SALE" = ?']
     params: list[object] = ["N"]
@@ -106,18 +182,25 @@ def query_sample_report(
         ).fetchall()
 
         if not stock_rows:
-            return list(BASE_REPORT_COLUMNS), [], 0, customer_name
+            return [], 0, customer_name
 
         custcodes = {str(r["custcode"] or "").strip() for r in stock_rows}
         placeholders = ",".join("?" for _ in custcodes)
 
-        wsmc_map: dict[tuple[str, str], tuple[float, float]] = {}
+        wsmc_map: dict[tuple[str, str], tuple[float, float, float, str, str]] = {}
         for wr in conn.execute(
-            f'SELECT "ACT_CODE", "GROUPDESC", "WSPER", "WS_RATE" FROM "CUST_WSMC" WHERE TRIM("ACT_CODE") IN ({placeholders});',
+            'SELECT "ACT_CODE", "GROUPDESC", "WSPER", "WS_RATE", "MAKING_RATE", "MAKING_GR_NT", "WS_GR_NT" '
+            f'FROM "CUST_WSMC" WHERE TRIM("ACT_CODE") IN ({placeholders});',
             list(custcodes),
         ).fetchall():
             key = (str(wr["ACT_CODE"] or "").strip(), str(wr["GROUPDESC"] or "").strip().upper())
-            wsmc_map[key] = (float(wr["WSPER"] or 0), float(wr["WS_RATE"] or 0))
+            wsmc_map[key] = (
+                float(wr["WSPER"] or 0),
+                float(wr["WS_RATE"] or 0),
+                float(wr["MAKING_RATE"] or 0),
+                str(wr["MAKING_GR_NT"] or "").strip().upper(),
+                str(wr["WS_GR_NT"] or "").strip().upper(),
+            )
 
         stonerate_map: dict[tuple[str, str], float] = {}
         for sr in conn.execute(
@@ -145,7 +228,7 @@ def query_sample_report(
             stone_by_item_tag.setdefault(k, []).append(st)
 
     seen_keys: set[str] = set()
-    computed_rows: list[tuple[list[object], list[tuple[object, ...]]]] = []
+    records: list[dict] = []
     max_stones = 0
 
     for r in stock_rows:
@@ -167,118 +250,150 @@ def query_sample_report(
         mhpcs = float(r["MHPCS"] or 0)
         mhrate = float(r["MHRATE"] or 0)
 
-        wsper, ws_rate = wsmc_map.get((custcode, itemno.upper()), (0.0, 0.0))
-
-        vtotal = 0.0
-        bc_type = "SMIS22K-NOR" if goldwt > 0 else ""
-        bc_mc_code = "SAW_MC" if goldwt > 0 else ""
-        bc_wt: object = round(goldwt, 3) if goldwt > 0 else ""
-        bc_gold_val: object = ""
-        bc_mc_val: object = ""
-
-        if goldwt > 0:
-            vwsper_bc = ws_rate - 92.0
-            gold_net_wt = round(ntwt - goldwt, 3)
-            bg_val = round(goldwt * gold_rate3, 3)
-            bc_gold_val = bg_val
-            vtotal += bg_val
-            if vwsper_bc > 0:
-                vmcwt_bc = (goldwt * vwsper_bc) / 100.0
-                bm_val = round(vmcwt_bc * gold_rate2, 3)
-                bc_mc_val = bm_val
-                vtotal += bm_val
-        else:
-            gold_net_wt = round(ntwt, 3)
-
-        gold_val = round((ntwt - goldwt) * gold_rate3, 4)
-        vtotal += gold_val
-
-        vwsper = wsper - 92.0
-        vmcwt = ((ntwt - goldwt) * vwsper) / 100.0
-        mc_val = round(vmcwt * gold_rate2, 3)
-        vtotal += mc_val
-
-        hm_chg = round(mhpcs * mhrate, 3)
-        vtotal += hm_chg
-
+        # Group stones first so NetWeight = GrossWeight - total_stone_carats / 5 (OLD .xls formula)
         stone_groups: list[tuple[object, ...]] = []
+        stone_rates: list[float] = []
         xstoneamt = 0.0
+        total_stone_carats = 0.0
         st_rows = stone_by_item_tag.get((itemno, tag), [])
         idx = 0
         while idx < len(st_rows):
             vdgroup = str(st_rows[idx]["dstonegroup3"] or "")
-            vsitem = str(st_rows[idx]["SCODE"] or "").strip()
             vswt = 0.0
+            vspcs = 0
+            st_amt = 0.0
+            last_rate = 0.0
             while idx < len(st_rows) and str(st_rows[idx]["dstonegroup3"] or "") == vdgroup:
-                vswt += float(st_rows[idx]["SWT"] or 0)
+                row_wt = float(st_rows[idx]["SWT"] or 0)
+                row_pcs = int(st_rows[idx]["SPCS"] or 0)
+                row_scode = str(st_rows[idx]["SCODE"] or "").strip().upper()
+                rate = stonerate_map.get((custcode, row_scode), 0.0)
+                last_rate = rate
+                vswt += row_wt
+                vspcs += row_pcs
+                st_amt += row_wt * rate
                 idx += 1
-            rate = stonerate_map.get((custcode, vsitem.upper()), 0.0)
-            st_amt = round(vswt * rate, 2)
+            eff_rate = round(st_amt / vswt, 4) if vswt > 0 else last_rate
+            total_stone_carats += vswt
+            st_amt = round(st_amt, 2)
             xstoneamt += st_amt
             stone_groups.append(
-                (vdgroup, "Default", "Default", "Default", round(vswt, 3), "1", "Taram", st_amt)
+                (vdgroup, "DEFAULT", "DEFAULT", "DEFAULT", round(vswt, 3), vspcs or 1, "DEFAULT", st_amt)
             )
+            stone_rates.append(eff_rate)
 
         max_stones = max(max_stones, len(stone_groups))
+
+        # OLD .xls formula calculations:
+        # NetWeight = GrossWeight - SUM(StoneCarats) / 5
+        calc_ntwt = round(grwt - (total_stone_carats / 5.0), 3)
+        gold_net_wt = calc_ntwt
+        gold_val = round(gold_net_wt * gold_rate3, 4)
+        vtotal = gold_val
+
+        # SupplierAddWt (when GOLDWT > 0)
+        bc_type = "SMIS22K-NOR" if goldwt > 0 else None
+        bc_purity = 92 if goldwt > 0 else None
+        bc_wt = round(goldwt, 3) if goldwt > 0 else None
+        bc_gold_val = None
+        bc_mc_code = "SAW_MC" if goldwt > 0 else None
+        bc_mc_val = None
+
+        if goldwt > 0:
+            bc_gold_val = round(goldwt * gold_rate3, 3)
+            vtotal += bc_gold_val
+            bc_mc_val = round(goldwt * 300.0, 3)
+            vtotal += bc_mc_val
+
+        # Making = MetalQty * 300 (OLD .xls: =Q5*300)
+        mc_val = round(gold_net_wt * 300.0, 2)
+        vtotal += mc_val
+
+        # PHM = MHPCS * MHRATE
+        hm_chg = round(mhpcs * mhrate, 3)
+        vtotal += hm_chg
+
         grand_total = round(vtotal + xstoneamt, 2)
 
-        base_vals = [
-            itemno,
-            item_tag,
-            ourdesignno,
-            huid1,
-            huid2,
-            pcs,
-            round(grwt, 3),
-            round(ntwt, 3),
-            grand_total,
-            "GOLD_92",
-            "YES",
-            "92",
-            gold_net_wt,
-            gold_val,
-            bc_type,
-            "92",
-            bc_wt,
-            bc_gold_val,
-            "PMNP",
-            mc_val,
-            "PHM",
-            hm_chg,
-            bc_mc_code,
-            bc_mc_val,
-            round(xstoneamt, 2),
-        ]
-        computed_rows.append((base_vals, stone_groups))
+        records.append(
+            {
+                "PurchID": itemno,
+                "JobID": item_tag,
+                "FGItemCode": None,
+                "JADesignCode": None,
+                "OrnamentPcs": pcs,
+                "GrossWeight": round(grwt, 3),
+                "NetWeight": calc_ntwt,
+                "PurchaseTotalCost": grand_total,
+                "PTLMetalItemID1": "GOLD_92",
+                "PTLMetalIsPrimary": "YES",
+                "PTLMetalItemID1TransPur": 92,
+                "PTLMetalItemID1Qty": gold_net_wt,
+                "PTLMetalItemID1Value": gold_val,
+                "SupplierAddWtItemID": bc_type,
+                "SupplierAddWtTransPurity": bc_purity,
+                "SupplierItemGrossWt": bc_wt,
+                "SupplierItemValue": bc_gold_val,
+                "ServiceItemID1": "PMNP",
+                "ServiceItemID1Value": mc_val,
+                "ServiceItemID2": "PHM",
+                "ServiceItemID2Value": hm_chg,
+                "ServiceItemID3": bc_mc_code,
+                "ServiceItemID3Value": bc_mc_val,
+                "HUID1": huid1,
+                "HUID2": huid2,
+                "VEND DESIGN": ourdesignno,
+                "stones": stone_groups,
+                "stone_rates": stone_rates,
+                "_goldwt": goldwt,
+            }
+        )
 
-    cols = list(BASE_REPORT_COLUMNS)
+    return records, max_stones, customer_name
+
+
+def query_sample_report(
+    reader: DatabaseReader,
+    partyno: str,
+    from_date: str = "",
+    to_date: str = "",
+    gold_rate3: float = 0.0,
+    gold_rate2: float = 0.0,
+    limit: int = 25,
+    offset: int = 0,
+) -> tuple[list[str], list[tuple], int, str]:
+    """Return UI preview columns and paged rows for the Packing List report."""
+    records, max_stones, customer_name = _compute_report_records(
+        reader, partyno, from_date=from_date, to_date=to_date, gold_rate3=gold_rate3, gold_rate2=gold_rate2
+    )
+    cols = list(UI_PREVIEW_COLUMNS)
     for s_idx in range(1, max_stones + 1):
         cols.extend(
             [
-                f"ST{s_idx}_CODE",
-                f"ST{s_idx}_COL2",
-                f"ST{s_idx}_COL3",
-                f"ST{s_idx}_COL4",
-                f"ST{s_idx}_WT",
-                f"ST{s_idx}_PCS",
-                f"ST{s_idx}_NAME",
-                f"ST{s_idx}_AMT",
+                f"PTLStoneItemID{s_idx}Stone",
+                f"PTLStoneItemID{s_idx}Clarity",
+                f"PTLStoneItemID{s_idx}Color",
+                f"PTLStoneItemID{s_idx}Shape",
+                f"PTLStoneItemID{s_idx}Carat",
+                f"PTLStoneItemID{s_idx}Nos",
+                f"PTLStoneItemID{s_idx}Cut",
+                f"PTLStoneItemID{s_idx}Value",
             ]
         )
 
     full_rows: list[tuple] = []
-    for base_vals, stone_groups in computed_rows:
-        row_vals = list(base_vals)
+    for rec in records:
+        row_vals = [rec.get(c, "") for c in UI_PREVIEW_COLUMNS]
+        stones = rec["stones"]
         for s_idx in range(max_stones):
-            if s_idx < len(stone_groups):
-                row_vals.extend(stone_groups[s_idx])
+            if s_idx < len(stones):
+                row_vals.extend(stones[s_idx])
             else:
                 row_vals.extend(["", "", "", "", "", "", "", ""])
         full_rows.append(tuple(row_vals))
 
     total = len(full_rows)
-    paged_rows = full_rows[offset : offset + limit]
-    return cols, paged_rows, total, customer_name
+    return cols, full_rows[offset : offset + limit], total, customer_name
 
 
 def export_sample_report_excel(
@@ -290,40 +405,111 @@ def export_sample_report_excel(
     gold_rate3: float = 0.0,
     gold_rate2: float = 0.0,
 ) -> int:
-    """Export the full VB6 Sample Report for a partyno to an .xlsx workbook."""
-    cols, rows, total, customer_name = query_sample_report(
-        reader,
-        partyno,
-        from_date=from_date,
-        to_date=to_date,
-        gold_rate3=gold_rate3,
-        gold_rate2=gold_rate2,
-        limit=1_000_000,
-        offset=0,
+    """Export the exact 210-column Packing List .xlsx workbook with live Excel formulas."""
+    records, _, _ = _compute_report_records(
+        reader, partyno, from_date=from_date, to_date=to_date, gold_rate3=gold_rate3, gold_rate2=gold_rate2
     )
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Sample Report"
+    ws.title = "PACKING LIST"
 
-    if customer_name:
-        ws.append([f"Customer: {customer_name}", f"Party No: {partyno}"])
-        ws[1][0].font = Font(bold=True)
-        ws[1][1].font = Font(bold=True)
-
-    ws.append(cols)
-    header_row_idx = ws.max_row
+    ws.append(PACKING_LIST_HEADERS)
+    thin_side = Side(style="thin", color="CFD8DC")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
     header_fill = PatternFill(start_color="E8EAF6", end_color="E8EAF6", fill_type="solid")
-    header_font = Font(bold=True, color="1A237E")
-    for cell in ws[header_row_idx]:
+    header_font = Font(bold=True, color="1A237E", size=11)
+    header_align = Alignment(horizontal="center", vertical="center")
+    even_fill = PatternFill(start_color="F8F9FA", end_color="F8F9FA", fill_type="solid")
+
+    ws.row_dimensions[1].height = 26
+    for cell in ws[1]:
         cell.fill = header_fill
         cell.font = header_font
+        cell.alignment = header_align
+        cell.border = cell_border
 
-    for r in rows:
-        ws.append(list(r))
+    carat_cols = [get_column_letter(43 + i * 8 + 4) for i in range(20)]
+    stone_val_cols = [get_column_letter(43 + i * 8 + 7) for i in range(20)]
 
-    for col_cells in ws.columns:
-        max_len = max((len(str(c.value or "")) for c in col_cells), default=10)
-        ws.column_dimensions[col_cells[0].column_letter].width = min(max(max_len + 4, 12), 40)
+    for row_idx, rec in enumerate(records, start=2):
+        row = [None] * len(PACKING_LIST_HEADERS)
+        row[0] = rec["PurchID"]
+        row[1] = rec["JobID"]
+        row[2] = rec["FGItemCode"]
+        row[3] = rec["JADesignCode"]
+        row[4] = rec["OrnamentPcs"]
+        row[5] = rec["GrossWeight"]
+
+        # NetWeight = GrossWeight - SUM(StoneCarats)/5  (OLD .xls: =K5-(Y5+...)/5)
+        carat_sum_expr = "+".join(f"{col}{row_idx}" for col in carat_cols)
+        row[6] = f"=F{row_idx}-({carat_sum_expr})/5"
+
+        # PurchaseTotalCost = MetalValue + Services + all StoneValues  (OLD .xls: =R5+U5+V5+...)
+        cost_terms = [
+            f"R{row_idx}",
+            f"Z{row_idx}",
+            f"AB{row_idx}",
+            f"AD{row_idx}",
+            f"AF{row_idx}",
+            *[f"{col}{row_idx}" for col in stone_val_cols],
+        ]
+        row[12] = "=" + "+".join(cost_terms)
+
+        row[13] = rec["PTLMetalItemID1"]
+        row[14] = rec["PTLMetalIsPrimary"]
+        row[15] = rec["PTLMetalItemID1TransPur"]
+        row[16] = f"=G{row_idx}"
+        row[17] = f"=Q{row_idx}*{gold_rate3}"
+
+        if rec["_goldwt"] > 0:
+            row[22] = rec["SupplierAddWtItemID"]
+            row[23] = rec["SupplierAddWtTransPurity"]
+            row[24] = rec["SupplierItemGrossWt"]
+            row[25] = f"=Y{row_idx}*{gold_rate3}"
+
+        # ServiceItemID1Value (Making) = MetalQty * 300  (OLD .xls: =Q5*300)
+        row[26] = rec["ServiceItemID1"]
+        row[27] = f"=Q{row_idx}*300"
+
+        row[28] = rec["ServiceItemID2"]
+        row[29] = rec["ServiceItemID2Value"]
+
+        if rec["_goldwt"] > 0:
+            row[30] = rec["ServiceItemID3"]
+            row[31] = f"=Y{row_idx}*300"
+
+        for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
+            base = 42 + s_idx * 8
+            row[base : base + 7] = list(st[:7])
+            c_col = get_column_letter(base + 5)
+            row[base + 7] = f"={c_col}{row_idx}*{s_rate}"
+
+        row[207] = rec["HUID1"] or None
+        row[208] = rec["HUID2"] or None
+        row[209] = rec["VEND DESIGN"] or None
+        ws.append(row)
+
+        ws.row_dimensions[row_idx].height = 20
+        is_even = row_idx % 2 == 1
+        for cell in ws[row_idx]:
+            cell.border = cell_border
+            if is_even:
+                cell.fill = even_fill
+
+    # Auto-fit column widths so headers and values are not clipped
+    for col_idx, header_name in enumerate(PACKING_LIST_HEADERS, start=1):
+        col_letter = get_column_letter(col_idx)
+        max_len = len(str(header_name or ""))
+        for r_idx in range(2, len(records) + 2):
+            val = ws.cell(r_idx, col_idx).value
+            if val is not None and not (isinstance(val, str) and val.startswith("=")):
+                max_len = max(max_len, len(str(val)))
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 32)
+
+    ws.freeze_panes = "A2"
+    last_col = get_column_letter(len(PACKING_LIST_HEADERS))
+    last_row = max(1, len(records) + 1)
+    ws.auto_filter.ref = f"A1:{last_col}{last_row}"
 
     wb.save(out_path)
-    return total
+    return len(records)

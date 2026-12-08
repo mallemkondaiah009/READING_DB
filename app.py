@@ -47,7 +47,7 @@ def main(page: ft.Page) -> None:
 
     reader = DatabaseReader(DEFAULT_DB)
 
-    REPORT_NAME = "Party Stock Valuation"
+    REPORT_NAME = "Joyalukas Packing List"
 
     state = {
         "sidebar_tab": "tables",  # "tables" or "reports"
@@ -551,7 +551,7 @@ def main(page: ft.Page) -> None:
             try:
                 dest_str = await file_picker.save_file(
                     dialog_title=f"Save {REPORT_NAME} as Excel",
-                    file_name=f"party_stock_valuation_{partyno}.xlsx",
+                    file_name=f"joyalukas_packing_list_{partyno}.xlsx",
                     file_type=ft.FilePickerFileType.CUSTOM,
                     allowed_extensions=["xlsx"],
                 )
