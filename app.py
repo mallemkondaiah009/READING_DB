@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 import flet as ft
@@ -12,9 +13,25 @@ from mdb_sync import DEFAULT_TABLES, sync_mdb_to_sqlite
 from report_service import export_sample_report_excel, query_sample_report
 from ui_grid import COL_WIDTH, build_grid_controls
 
-BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_MDB = BASE_DIR / "m_data_shreeji.MDB"
-DEFAULT_DB = BASE_DIR / "shreeji_data.db"
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
+
+
+def _find_mdb_path() -> Path:
+    preferred = BASE_DIR / "m_data_shreeji.MDB"
+    if preferred.exists():
+        return preferred
+    matches = sorted(BASE_DIR.glob("*.mdb"))
+    if matches:
+        return matches[0]
+    return preferred
+
+
+DEFAULT_MDB = _find_mdb_path()
+DEFAULT_DB = DEFAULT_MDB.with_suffix(".db")
 DEFAULT_PASSWORD = "mannkd"
 
 
