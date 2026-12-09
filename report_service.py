@@ -248,6 +248,16 @@ def _compute_report_records(
             key = (str(sr["ACT_CODE"] or "").strip(), str(sr["ITEMNO"] or "").strip().upper())
             stonerate_map[key] = float(sr["RATE"] or 0)
 
+        has_param = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='PARAM';"
+        ).fetchone()
+        joy_hm_rate = 0.0
+        if has_param:
+            param_rows = conn.execute('SELECT * FROM "PARAM" LIMIT 1;').fetchall()
+            if param_rows:
+                p_col_map = {k.lower(): k for k in param_rows[0].keys()}
+                joy_hm_rate = float(_row_get(param_rows[0], p_col_map, "Joy_HM_rate", 0.0))
+
         item_list = list({str(r["ITEMNO"] or "").strip() for r in stock_rows})
         it_ph = ",".join("?" for _ in item_list)
         stone_by_item_tag: dict[tuple[str, object], list[sqlite3.Row]] = {}
@@ -369,8 +379,11 @@ def _compute_report_records(
             mc_val = round(gold_net_wt * 300.0, 2)
         vtotal += mc_val
 
-        # PHM = MHPCS * MHRATE
-        hm_chg = round(mhpcs * mhrate, 3)
+        # PHM = STOCK.PCS * PARAM.Joy_HM_rate (fallback to MHPCS * MHRATE)
+        if joy_hm_rate > 0.0:
+            hm_chg = round(float(pcs or 1) * joy_hm_rate, 3)
+        else:
+            hm_chg = round(mhpcs * mhrate, 3)
         vtotal += hm_chg
 
         grand_total = round(vtotal + xstoneamt, 2)
