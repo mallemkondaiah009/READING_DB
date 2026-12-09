@@ -105,7 +105,6 @@ def main(page: ft.Page) -> None:
     report_billno_field = ft.TextField(
         label="Bill No",
         hint_text="e.g. 691",
-        prefix_icon=ft.Icons.RECEIPT_LONG,
         dense=True,
         height=FIELD_HEIGHT,
         width=130,
@@ -153,22 +152,16 @@ def main(page: ft.Page) -> None:
         visible=False,
         content_padding=FIELD_PAD,
     )
-    report_customer_text = ft.Text("", size=13, weight=ft.FontWeight.W_600, color=ft.Colors.INDIGO_900)
-    report_customer_box = ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(ft.Icons.PERSON, size=16, color=ft.Colors.INDIGO_700),
-                report_customer_text,
-            ],
-            spacing=6,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
+    report_customer_box = ft.TextField(
+        label="Customer",
+        value="",
+        read_only=True,
+        dense=True,
         height=FIELD_HEIGHT,
-        bgcolor=ft.Colors.INDIGO_50,
-        border=ft.Border.all(1, ft.Colors.INDIGO_200),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=12, vertical=0),
+        width=150,
+        text_size=13,
         visible=False,
+        content_padding=FIELD_PAD,
     )
     export_excel_btn = ft.OutlinedButton(
         "Export Excel",
@@ -283,7 +276,7 @@ def main(page: ft.Page) -> None:
                 limit=limit,
                 offset=offset,
             )
-            report_customer_text.value = customer_name
+            report_customer_box.value = customer_name
             report_customer_box.visible = bool(customer_name)
             selected_title.value = REPORT_NAME
             export_excel_btn.disabled = total == 0

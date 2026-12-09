@@ -391,6 +391,46 @@ def _compute_report_records(
     return records, max_stones, customer_name
 
 
+def _build_210_values_row(rec: dict) -> list[object]:
+    """Build a 210-column row of computed values matching PACKING_LIST_HEADERS."""
+    row: list[object] = [""] * len(PACKING_LIST_HEADERS)
+    row[0] = rec["PurchID"]
+    row[1] = rec["JobID"]
+    row[2] = rec["FGItemCode"] or ""
+    row[3] = rec["JADesignCode"] or ""
+    row[4] = rec["OrnamentPcs"]
+    row[5] = rec["GrossWeight"]
+    row[6] = rec["NetWeight"]
+    row[12] = rec["PurchaseTotalCost"]
+    row[13] = rec["PTLMetalItemID1"]
+    row[14] = rec["PTLMetalIsPrimary"]
+    row[15] = rec["PTLMetalItemID1TransPur"]
+    row[16] = rec["PTLMetalItemID1Qty"]
+    row[17] = rec["PTLMetalItemID1Value"]
+    row[22] = rec["SupplierAddWtItemID"] or ""
+    row[23] = rec["SupplierAddWtTransPurity"] or ""
+    row[24] = rec["SupplierItemGrossWt"] or ""
+    row[25] = rec["SupplierItemValue"] or ""
+    row[26] = rec["ServiceItemID1"]
+    row[27] = rec["ServiceItemID1Value"]
+    row[28] = rec["ServiceItemID2"]
+    row[29] = rec["ServiceItemID2Value"]
+    row[30] = rec["ServiceItemID3"] or ""
+    row[31] = rec["ServiceItemID3Value"] or ""
+
+    for s_idx, st in enumerate(rec["stones"][:20]):
+        base = 42 + s_idx * 8
+        row[base : base + 8] = list(st)
+
+    row[202] = rec["HallMarking"]
+    row[203] = rec["KARIMONYTAGNO"]
+    row[205] = rec["ORDER SITE"] or ""
+    row[207] = rec["HUID1"] or ""
+    row[208] = rec["HUID2"] or ""
+    row[209] = rec["VEND DESIGN"] or ""
+    return row
+
+
 def query_sample_report(
     reader: DatabaseReader,
     partyno: str = "",
@@ -403,8 +443,8 @@ def query_sample_report(
     limit: int = 25,
     offset: int = 0,
 ) -> tuple[list[str], list[tuple], int, str]:
-    """Return UI preview columns and paged rows for the Packing List report."""
-    records, max_stones, customer_name = _compute_report_records(
+    """Return all 210 Packing List columns and paged rows for the UI table view."""
+    records, _, customer_name = _compute_report_records(
         reader,
         partyno=partyno,
         billno=billno,
@@ -414,34 +454,9 @@ def query_sample_report(
         gold_rate3=gold_rate3,
         gold_rate2=gold_rate2,
     )
-    cols = list(UI_PREVIEW_COLUMNS)
-    for s_idx in range(1, max_stones + 1):
-        cols.extend(
-            [
-                f"PTLStoneItemID{s_idx}Stone",
-                f"PTLStoneItemID{s_idx}Clarity",
-                f"PTLStoneItemID{s_idx}Color",
-                f"PTLStoneItemID{s_idx}Shape",
-                f"PTLStoneItemID{s_idx}Carat",
-                f"PTLStoneItemID{s_idx}Nos",
-                f"PTLStoneItemID{s_idx}Cut",
-                f"PTLStoneItemID{s_idx}Value",
-            ]
-        )
-
-    full_rows: list[tuple] = []
-    for rec in records:
-        row_vals = [rec.get(c, "") for c in UI_PREVIEW_COLUMNS]
-        stones = rec["stones"]
-        for s_idx in range(max_stones):
-            if s_idx < len(stones):
-                row_vals.extend(stones[s_idx])
-            else:
-                row_vals.extend(["", "", "", "", "", "", "", ""])
-        full_rows.append(tuple(row_vals))
-
-    total = len(full_rows)
-    return cols, full_rows[offset : offset + limit], total, customer_name
+    total = len(records)
+    paged_rows = [tuple(_build_210_values_row(rec)) for rec in records[offset : offset + limit]]
+    return list(PACKING_LIST_HEADERS), paged_rows, total, customer_name
 
 
 def export_sample_report_excel(
