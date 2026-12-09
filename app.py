@@ -310,6 +310,8 @@ def main(page: ft.Page) -> None:
                 limit=limit,
                 offset=offset,
             )
+            if table.upper() == "STOCK":
+                cols = ["BC WT" if c.upper() == "GOLDWT" else c for c in cols]
             selected_title.value = table
 
         hdr_cells, row_controls = build_grid_controls(cols, rows)

@@ -295,52 +295,76 @@ def _compute_report_records(
         mhpcs = float(_row_get(r, stock_col_map, "_im_mhpcs", 0.0))
         mhrate = float(_row_get(r, stock_col_map, "_im_mhrate", 0.0))
 
-        # Group stones first so NetWeight = GrossWeight - total_stone_carats / 5 (OLD .xls formula)
+        # Group stones by SCODE (keeps Polki 'P' and Chakri 'CK' separate instead of merging under dstonegroup3='F')
         stone_groups: list[tuple[object, ...]] = []
         stone_rates: list[float] = []
         xstoneamt = 0.0
         total_stone_carats = 0.0
-        st_rows = stone_by_item_tag.get((itemno, tag), [])
+        st_rows = sorted(
+            stone_by_item_tag.get((itemno, tag), []),
+            key=lambda sr: (str(sr["dstonegroup3"] or ""), str(sr["SCODE"] or "").strip().upper()),
+        )
         idx = 0
         while idx < len(st_rows):
-            vdgroup = str(st_rows[idx]["dstonegroup3"] or "")
+            row_scode = str(st_rows[idx]["SCODE"] or "").strip().upper()
             vswt = 0.0
             vspcs = 0
             st_amt = 0.0
-            last_rate = 0.0
-            while idx < len(st_rows) and str(st_rows[idx]["dstonegroup3"] or "") == vdgroup:
+            rate = stonerate_map.get((custcode, row_scode), 0.0)
+            while idx < len(st_rows) and str(st_rows[idx]["SCODE"] or "").strip().upper() == row_scode:
                 row_wt = float(st_rows[idx]["SWT"] or 0)
                 row_pcs = int(st_rows[idx]["SPCS"] or 0)
-                row_scode = str(st_rows[idx]["SCODE"] or "").strip().upper()
-                rate = stonerate_map.get((custcode, row_scode), 0.0)
-                last_rate = rate
                 vswt += row_wt
                 vspcs += row_pcs
                 st_amt += row_wt * rate
                 idx += 1
-            eff_rate = round(st_amt / vswt, 4) if vswt > 0 else last_rate
             total_stone_carats += vswt
             st_amt = round(st_amt, 2)
             xstoneamt += st_amt
+            cut_val = "ANMOL" if row_scode in ("CK", "CKP", "P") else "DEFAULT"
             stone_groups.append(
-                (vdgroup, "DEFAULT", "DEFAULT", "DEFAULT", round(vswt, 3), vspcs or 1, "DEFAULT", st_amt)
+                (row_scode, "DEFAULT", "DEFAULT", "DEFAULT", round(vswt, 3), vspcs or 1, cut_val, st_amt)
             )
-            stone_rates.append(eff_rate)
+            stone_rates.append(rate)
 
         max_stones = max(max_stones, len(stone_groups))
 
-        # OLD FORMAT.xls formula calculations only:
+        # OLD FORMAT.xls + BC WT (STOCK.GOLDWT = Backchain Weight):
+        # STOCK.GRWT includes GOLDWT, so GrossWeight (without BC) = GRWT - GOLDWT
         # NetWeight = GrossWeight - SUM(StoneCarats) / 5
-        calc_ntwt = round(grwt - (total_stone_carats / 5.0), 3)
+        calc_grwt = round(grwt - goldwt, 3)
+        calc_ntwt = round(calc_grwt - (total_stone_carats / 5.0), 3)
         gold_net_wt = calc_ntwt
         gold_val = round(gold_net_wt * gold_rate3, 4)
         vtotal = gold_val
 
+        # Backchain (BC WT = STOCK.GOLDWT > 0):
+        bc_type = "SMIS22K-NOR" if goldwt > 0 else None
+        bc_purity = 92 if goldwt > 0 else None
+        bc_wt = round(goldwt, 3) if goldwt > 0 else None
+        bc_gold_val = None
+        bc_mc_code = "SAW_MC" if goldwt > 0 else None
+        bc_mc_val = None
+
+        if goldwt > 0:
+            bc_gold_val = round(goldwt * gold_rate3, 4)
+            vtotal += bc_gold_val
+            bc_mc_val = round(goldwt * 300.0, 3)
+            vtotal += bc_mc_val
+
         # Making (AB / ServiceItemID1Value):
-        # OLD FORMAT.xls: (NetWeight * (WSPER - 92)%) * GoldRate2 when WSPER > 92, else NetWeight * 300
-        wsper = wsmc_map.get((custcode, itemno.upper()), (0.0, 0.0, 0.0, "", ""))[0]
+        # 1) If CUST_WSMC.WSPER > 92 -> (base_wt * (WSPER - 92)%) * GoldRate(MC)
+        # 2) Else if CUST_WSMC.MAKING_RATE > 0 -> base_wt * MAKING_RATE
+        # 3) Else -> NetWeight * 300 (OLD FORMAT.xls Row 6)
+        wsper, _ws_rate, making_rate, making_gr_nt, ws_gr_nt = wsmc_map.get(
+            (custcode, itemno.upper()), (0.0, 0.0, 0.0, "", "")
+        )
         if wsper > 92.0:
-            mc_val = round((gold_net_wt * ((wsper - 92.0) / 100.0)) * gold_rate2, 4)
+            ws_base_wt = calc_grwt if ws_gr_nt == "GR WT" else gold_net_wt
+            mc_val = round((ws_base_wt * ((wsper - 92.0) / 100.0)) * gold_rate2, 4)
+        elif making_rate > 0.0:
+            mc_base_wt = calc_grwt if making_gr_nt == "GR WT" else gold_net_wt
+            mc_val = round(mc_base_wt * making_rate, 4)
         else:
             mc_val = round(gold_net_wt * 300.0, 2)
         vtotal += mc_val
@@ -357,25 +381,27 @@ def _compute_report_records(
                 "JobID": item_tag,
                 "FGItemCode": None,
                 "JADesignCode": None,
-                "OrnamentPcs": pcs,
-                "GrossWeight": round(grwt, 3),
+                "OrnamentPcs": 1,
+                "GrossWeight": calc_grwt,
                 "NetWeight": calc_ntwt,
+                "IGCertificateNum": round(grwt, 3),
+                "AddWeight_ItemID": round(calc_ntwt + goldwt, 3),
                 "PurchaseTotalCost": grand_total,
                 "PTLMetalItemID1": "GOLD_92",
                 "PTLMetalIsPrimary": "YES",
                 "PTLMetalItemID1TransPur": 92,
                 "PTLMetalItemID1Qty": gold_net_wt,
                 "PTLMetalItemID1Value": gold_val,
-                "SupplierAddWtItemID": None,
-                "SupplierAddWtTransPurity": None,
-                "SupplierItemGrossWt": None,
-                "SupplierItemValue": None,
+                "SupplierAddWtItemID": bc_type,
+                "SupplierAddWtTransPurity": bc_purity,
+                "SupplierItemGrossWt": bc_wt,
+                "SupplierItemValue": bc_gold_val,
                 "ServiceItemID1": "PMNP",
                 "ServiceItemID1Value": mc_val,
                 "ServiceItemID2": "PHM",
                 "ServiceItemID2Value": hm_chg,
-                "ServiceItemID3": None,
-                "ServiceItemID3Value": None,
+                "ServiceItemID3": bc_mc_code,
+                "ServiceItemID3Value": bc_mc_val,
                 "HUID1": huid1,
                 "HUID2": huid2,
                 "HallMarking": "YES",
@@ -384,7 +410,11 @@ def _compute_report_records(
                 "VEND DESIGN": vend_design,
                 "stones": stone_groups,
                 "stone_rates": stone_rates,
+                "_goldwt": goldwt,
                 "_wsper": wsper,
+                "_making_rate": making_rate,
+                "_ws_gr_nt": ws_gr_nt,
+                "_making_gr_nt": making_gr_nt,
             }
         )
 
@@ -401,6 +431,8 @@ def _build_210_values_row(rec: dict) -> list[object]:
     row[4] = rec["OrnamentPcs"]
     row[5] = rec["GrossWeight"]
     row[6] = rec["NetWeight"]
+    row[7] = rec["IGCertificateNum"]
+    row[8] = rec["AddWeight_ItemID"]
     row[12] = rec["PurchaseTotalCost"]
     row[13] = rec["PTLMetalItemID1"]
     row[14] = rec["PTLMetalIsPrimary"]
@@ -516,12 +548,16 @@ def export_sample_report_excel(
         # NetWeight = GrossWeight - SUM(StoneCarats)/5  (OLD .xls: =K5-(Y5+...)/5)
         carat_sum_expr = "+".join(f"{col}{row_idx}" for col in carat_cols)
         row[6] = f"=F{row_idx}-({carat_sum_expr})/5"
+        row[7] = f"=F{row_idx}+Y{row_idx}"
+        row[8] = f"=G{row_idx}+Y{row_idx}"
 
-        # PurchaseTotalCost = MetalValue + Services + all StoneValues (OLD FORMAT.xls: =R5+U5+V5+...)
+        # PurchaseTotalCost = MetalValue + BC_Val + Services + all StoneValues
         cost_terms = [
             f"R{row_idx}",
+            f"Z{row_idx}",
             f"AB{row_idx}",
             f"AD{row_idx}",
+            f"AF{row_idx}",
             *[f"{col}{row_idx}" for col in stone_val_cols],
         ]
         row[12] = "=" + "+".join(cost_terms)
@@ -532,16 +568,31 @@ def export_sample_report_excel(
         row[16] = f"=G{row_idx}"
         row[17] = f"=Q{row_idx}*{gold_rate3}"
 
-        # ServiceItemID1Value (AB): (G*(WSPER-92)%)*GoldRate2 when WSPER > 92, else Q*300
+        if rec["_goldwt"] > 0:
+            row[22] = rec["SupplierAddWtItemID"]
+            row[23] = rec["SupplierAddWtTransPurity"]
+            row[24] = rec["SupplierItemGrossWt"]
+            row[25] = f"=Y{row_idx}*{gold_rate3}"
+
+        # ServiceItemID1Value (AB): WSPER > 92 -> %, else MAKING_RATE > 0 -> per-gram, else Q*300
         row[26] = rec["ServiceItemID1"]
         wsper = rec["_wsper"]
+        making_rate = rec["_making_rate"]
         if wsper > 92.0:
-            row[27] = f"=(G{row_idx}*({wsper}-92)%)*{gold_rate2}"
+            base_col = "F" if rec["_ws_gr_nt"] == "GR WT" else "G"
+            row[27] = f"=({base_col}{row_idx}*({wsper}-92)%)*{gold_rate2}"
+        elif making_rate > 0.0:
+            base_col = "F" if rec["_making_gr_nt"] == "GR WT" else "G"
+            row[27] = f"={base_col}{row_idx}*{making_rate}"
         else:
             row[27] = f"=Q{row_idx}*300"
 
         row[28] = rec["ServiceItemID2"]
         row[29] = rec["ServiceItemID2Value"]
+
+        if rec["_goldwt"] > 0:
+            row[30] = rec["ServiceItemID3"]
+            row[31] = f"=Y{row_idx}*300"
 
         for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
             base = 42 + s_idx * 8
