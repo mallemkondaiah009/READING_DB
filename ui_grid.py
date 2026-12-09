@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import flet as ft
 
-COL_WIDTH = 130
+COL_WIDTH = 160
 
 
 def format_cell(val: object) -> str:

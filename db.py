@@ -63,6 +63,21 @@ class DatabaseReader:
             rows = conn.execute(f"PRAGMA table_info({quote_ident(table)});").fetchall()
             return [r["name"] for r in rows]
 
+    def list_customers(self) -> list[tuple[str, str]]:
+        if not self.exists():
+            return []
+        with closing(self.connect()) as conn:
+            has_cust = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='CUSTOMER';"
+            ).fetchone()
+            if not has_cust:
+                return []
+            rows = conn.execute(
+                'SELECT TRIM(CAST("PARTYCODE" AS TEXT)) AS code, TRIM(COALESCE("PARTYNAME", \'\')) AS name '
+                'FROM "CUSTOMER" ORDER BY name COLLATE NOCASE;'
+            ).fetchall()
+            return [(r["code"], r["name"]) for r in rows if r["code"]]
+
     def query_table(
         self,
         table: str,

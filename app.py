@@ -56,11 +56,11 @@ def main(page: ft.Page) -> None:
         "selected_table": None,
         "table_filter": "",
         "partyno_filter": "",
-        "report_partyno": "",
+        "report_billno": "",
         "report_from_date": "",
         "report_to_date": "",
-        "report_gold_rate3": 0.0,
-        "report_gold_rate2": 0.0,
+        "report_gold_rate3": 11850.52,
+        "report_gold_rate2": 12514.5,
         "page_size": 25,
         "page_index": 0,
         "total_rows": 0,
@@ -88,57 +88,70 @@ def main(page: ft.Page) -> None:
     table_list_view = ft.ListView(expand=True, spacing=2, padding=ft.Padding.symmetric(horizontal=6, vertical=4))
 
     selected_title = ft.Text("Select a table", size=18, weight=ft.FontWeight.BOLD)
+    FIELD_PAD = ft.Padding.symmetric(horizontal=10, vertical=10)
+    FIELD_HEIGHT = 42
+
     partyno_field = ft.TextField(
+        label="Party No",
         hint_text="Filter by partyno...",
         prefix_icon=ft.Icons.PERSON_SEARCH,
         dense=True,
+        height=FIELD_HEIGHT,
         width=200,
         text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
-    report_partyno_field = ft.TextField(
-        hint_text="Enter partyno...",
-        prefix_icon=ft.Icons.PERSON_SEARCH,
+    report_billno_field = ft.TextField(
+        label="Bill No",
+        hint_text="e.g. 691",
+        prefix_icon=ft.Icons.RECEIPT_LONG,
         dense=True,
-        width=160,
+        height=FIELD_HEIGHT,
+        width=130,
         text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
     report_from_date = ft.TextField(
-        hint_text="From (YYYY-MM-DD)",
+        label="From Date",
+        hint_text="YYYY-MM-DD",
         dense=True,
-        width=145,
-        text_size=12,
+        height=FIELD_HEIGHT,
+        width=135,
+        text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
     report_to_date = ft.TextField(
-        hint_text="To (YYYY-MM-DD)",
+        label="To Date",
+        hint_text="YYYY-MM-DD",
         dense=True,
-        width=145,
-        text_size=12,
+        height=FIELD_HEIGHT,
+        width=135,
+        text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
     report_gold3_field = ft.TextField(
-        label="Gold Rate 3",
-        value="0",
+        label="92% Rate",
+        value="11850.52",
         dense=True,
-        width=110,
-        text_size=12,
+        height=FIELD_HEIGHT,
+        width=120,
+        text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
     report_gold2_field = ft.TextField(
-        label="Gold Rate 2",
-        value="0",
+        label="MC Rate",
+        value="12514.5",
         dense=True,
-        width=110,
-        text_size=12,
+        height=FIELD_HEIGHT,
+        width=120,
+        text_size=13,
         visible=False,
-        content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+        content_padding=FIELD_PAD,
     )
     report_customer_text = ft.Text("", size=13, weight=ft.FontWeight.W_600, color=ft.Colors.INDIGO_900)
     report_customer_box = ft.Container(
@@ -150,15 +163,18 @@ def main(page: ft.Page) -> None:
             spacing=6,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
+        height=FIELD_HEIGHT,
         bgcolor=ft.Colors.INDIGO_50,
         border=ft.Border.all(1, ft.Colors.INDIGO_200),
-        border_radius=6,
-        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        border_radius=8,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=0),
         visible=False,
     )
     export_excel_btn = ft.OutlinedButton(
         "Export Excel",
         icon=ft.Icons.FILE_DOWNLOAD,
+        height=FIELD_HEIGHT,
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)),
         visible=False,
         disabled=True,
     )
@@ -250,7 +266,7 @@ def main(page: ft.Page) -> None:
 
         if state["view_mode"] == "sample_report":
             partyno_field.visible = False
-            report_partyno_field.visible = True
+            report_billno_field.visible = True
             report_from_date.visible = True
             report_to_date.visible = True
             report_gold3_field.visible = True
@@ -259,7 +275,7 @@ def main(page: ft.Page) -> None:
 
             cols, rows, total, customer_name = query_sample_report(
                 reader,
-                state["report_partyno"],
+                billno=state["report_billno"],
                 from_date=state["report_from_date"],
                 to_date=state["report_to_date"],
                 gold_rate3=state["report_gold_rate3"],
@@ -272,7 +288,7 @@ def main(page: ft.Page) -> None:
             selected_title.value = REPORT_NAME
             export_excel_btn.disabled = total == 0
         else:
-            report_partyno_field.visible = False
+            report_billno_field.visible = False
             report_from_date.visible = False
             report_to_date.visible = False
             report_gold3_field.visible = False
@@ -534,7 +550,7 @@ def main(page: ft.Page) -> None:
         refresh_table_data()
 
     def on_report_filter_change(_: ft.ControlEvent) -> None:
-        state["report_partyno"] = report_partyno_field.value or ""
+        state["report_billno"] = report_billno_field.value or ""
         state["report_from_date"] = report_from_date.value or ""
         state["report_to_date"] = report_to_date.value or ""
         state["report_gold_rate3"] = _parse_rate(report_gold3_field.value)
@@ -543,15 +559,15 @@ def main(page: ft.Page) -> None:
         refresh_table_data()
 
     def on_export_excel(_: ft.ControlEvent) -> None:
-        partyno = state["report_partyno"].strip()
-        if not partyno:
+        billno = state["report_billno"].strip()
+        if not billno:
             return
 
         async def export_async() -> None:
             try:
                 dest_str = await file_picker.save_file(
                     dialog_title=f"Save {REPORT_NAME} as Excel",
-                    file_name=f"joyalukas_packing_list_{partyno}.xlsx",
+                    file_name=f"joyalukas_packing_list_bill_{billno}.xlsx",
                     file_type=ft.FilePickerFileType.CUSTOM,
                     allowed_extensions=["xlsx"],
                 )
@@ -563,8 +579,10 @@ def main(page: ft.Page) -> None:
                 count = await asyncio.to_thread(
                     export_sample_report_excel,
                     reader,
-                    partyno,
+                    "",
                     dest,
+                    billno,
+                    "",
                     state["report_from_date"],
                     state["report_to_date"],
                     state["report_gold_rate3"],
@@ -596,8 +614,8 @@ def main(page: ft.Page) -> None:
     table_search_field.on_change = on_table_search
     partyno_field.on_submit = on_partyno_change
     partyno_field.on_change = on_partyno_change
-    report_partyno_field.on_submit = on_report_filter_change
-    report_partyno_field.on_change = on_report_filter_change
+    report_billno_field.on_submit = on_report_filter_change
+    report_billno_field.on_change = on_report_filter_change
     report_from_date.on_submit = on_report_filter_change
     report_from_date.on_change = on_report_filter_change
     report_to_date.on_submit = on_report_filter_change
@@ -733,7 +751,7 @@ def main(page: ft.Page) -> None:
                                 ft.Row(
                                     [
                                         partyno_field,
-                                        report_partyno_field,
+                                        report_billno_field,
                                         report_customer_box,
                                         report_from_date,
                                         report_to_date,
@@ -741,13 +759,16 @@ def main(page: ft.Page) -> None:
                                         report_gold2_field,
                                     ],
                                     spacing=8,
+                                    run_spacing=8,
                                     wrap=True,
+                                    expand=True,
                                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 ),
                                 export_excel_btn,
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                            spacing=10,
                         ),
                     ],
                     spacing=8,

@@ -115,6 +115,9 @@ UI_PREVIEW_COLUMNS = [
     "ServiceItemID3Value",
     "HUID1",
     "HUID2",
+    "HallMarking",
+    "KARIMONYTAGNO",
+    "ORDER SITE",
     "VEND DESIGN",
 ]
 
@@ -129,30 +132,38 @@ def _row_get(row: sqlite3.Row, col_map: dict[str, str], name: str, default: obje
 
 def _compute_report_records(
     reader: DatabaseReader,
-    partyno: str,
+    partyno: str = "",
+    billno: str = "",
+    rate_custcode: str = "",
     from_date: str = "",
     to_date: str = "",
     gold_rate3: float = 0.0,
     gold_rate2: float = 0.0,
 ) -> tuple[list[dict], int, str]:
     partyno = partyno.strip()
-    if not partyno:
+    billno = billno.strip()
+    if not partyno and not billno:
         return [], 0, ""
 
     conditions: list[str] = []
     params: list[object] = []
 
-    try:
-        num_val = float(partyno)
-        conditions.append(
-            '(s."PARTYNO" = ? OR TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
-        )
-        params.extend([num_val, partyno, f"%{partyno}%"])
-    except ValueError:
-        conditions.append(
-            '(TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
-        )
-        params.extend([partyno, f"%{partyno}%"])
+    if partyno:
+        try:
+            num_val = float(partyno)
+            conditions.append(
+                '(s."PARTYNO" = ? OR TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
+            )
+            params.extend([num_val, partyno, f"%{partyno}%"])
+        except ValueError:
+            conditions.append(
+                '(TRIM(CAST(s."custcode" AS TEXT)) = ? OR CAST(s."PARTYNO" AS TEXT) LIKE ?)'
+            )
+            params.extend([partyno, f"%{partyno}%"])
+
+    if billno:
+        conditions.append('TRIM(CAST(s."BILLNO" AS TEXT)) = ?')
+        params.append(billno)
 
     from_date = from_date.strip()
     to_date = to_date.strip()
@@ -202,7 +213,10 @@ def _compute_report_records(
 
         stock_col_map = {k.lower(): k for k in stock_rows[0].keys()}
 
-        custcodes = {str(r["custcode"] or "").strip() for r in stock_rows}
+        rate_custcode = rate_custcode.strip()
+        custcodes = {str(_row_get(r, stock_col_map, "custcode", "")).strip() for r in stock_rows}
+        if rate_custcode:
+            custcodes.add(rate_custcode)
         placeholders = ",".join("?" for _ in custcodes)
 
         wsmc_map: dict[tuple[str, str], tuple[float, float, float, str, str]] = {}
@@ -263,12 +277,19 @@ def _compute_report_records(
             continue
         seen_keys.add(item_tag)
 
-        custcode = str(_row_get(r, stock_col_map, "custcode", "")).strip()
+        custcode = rate_custcode or str(_row_get(r, stock_col_map, "custcode", "")).strip()
         pcs = _row_get(r, stock_col_map, "PCS", 0)
         grwt = float(_row_get(r, stock_col_map, "GRWT", 0.0))
         ntwt = float(_row_get(r, stock_col_map, "NTWT", 0.0))
         goldwt = float(_row_get(r, stock_col_map, "GOLDWT", 0.0))
         ourdesignno = _row_get(r, stock_col_map, "DESC1", "")
+        design_code = str(_row_get(r, stock_col_map, "DESIGNCODE", "")).strip()
+        design_no = _row_get(r, stock_col_map, "DESIGNNO", "")
+        vend_design = (
+            f"{design_code}-{design_no}"
+            if design_code and design_no not in ("", 0, None)
+            else (design_code or _row_get(r, stock_col_map, "DESC2", ""))
+        )
         huid1 = _row_get(r, stock_col_map, "huidno1", "")
         huid2 = _row_get(r, stock_col_map, "huidno2", "")
         mhpcs = float(_row_get(r, stock_col_map, "_im_mhpcs", 0.0))
@@ -308,29 +329,15 @@ def _compute_report_records(
 
         max_stones = max(max_stones, len(stone_groups))
 
-        # OLD .xls formula calculations:
+        # OLD FORMAT.xls formula calculations only:
         # NetWeight = GrossWeight - SUM(StoneCarats) / 5
         calc_ntwt = round(grwt - (total_stone_carats / 5.0), 3)
         gold_net_wt = calc_ntwt
         gold_val = round(gold_net_wt * gold_rate3, 4)
         vtotal = gold_val
 
-        # SupplierAddWt (when GOLDWT > 0)
-        bc_type = "SMIS22K-NOR" if goldwt > 0 else None
-        bc_purity = 92 if goldwt > 0 else None
-        bc_wt = round(goldwt, 3) if goldwt > 0 else None
-        bc_gold_val = None
-        bc_mc_code = "SAW_MC" if goldwt > 0 else None
-        bc_mc_val = None
-
-        if goldwt > 0:
-            bc_gold_val = round(goldwt * gold_rate3, 3)
-            vtotal += bc_gold_val
-            bc_mc_val = round(goldwt * 300.0, 3)
-            vtotal += bc_mc_val
-
         # Making (AB / ServiceItemID1Value):
-        # AJJ.xlsx: (NET WT * (WSPER - 92)%) * GoldRate2 when WSPER > 92, else NetWeight * 300
+        # OLD FORMAT.xls: (NetWeight * (WSPER - 92)%) * GoldRate2 when WSPER > 92, else NetWeight * 300
         wsper = wsmc_map.get((custcode, itemno.upper()), (0.0, 0.0, 0.0, "", ""))[0]
         if wsper > 92.0:
             mc_val = round((gold_net_wt * ((wsper - 92.0) / 100.0)) * gold_rate2, 4)
@@ -359,22 +366,24 @@ def _compute_report_records(
                 "PTLMetalItemID1TransPur": 92,
                 "PTLMetalItemID1Qty": gold_net_wt,
                 "PTLMetalItemID1Value": gold_val,
-                "SupplierAddWtItemID": bc_type,
-                "SupplierAddWtTransPurity": bc_purity,
-                "SupplierItemGrossWt": bc_wt,
-                "SupplierItemValue": bc_gold_val,
+                "SupplierAddWtItemID": None,
+                "SupplierAddWtTransPurity": None,
+                "SupplierItemGrossWt": None,
+                "SupplierItemValue": None,
                 "ServiceItemID1": "PMNP",
                 "ServiceItemID1Value": mc_val,
                 "ServiceItemID2": "PHM",
                 "ServiceItemID2Value": hm_chg,
-                "ServiceItemID3": bc_mc_code,
-                "ServiceItemID3Value": bc_mc_val,
+                "ServiceItemID3": None,
+                "ServiceItemID3Value": None,
                 "HUID1": huid1,
                 "HUID2": huid2,
-                "VEND DESIGN": ourdesignno,
+                "HallMarking": "YES",
+                "KARIMONYTAGNO": tag,
+                "ORDER SITE": ourdesignno,
+                "VEND DESIGN": vend_design,
                 "stones": stone_groups,
                 "stone_rates": stone_rates,
-                "_goldwt": goldwt,
                 "_wsper": wsper,
             }
         )
@@ -384,7 +393,9 @@ def _compute_report_records(
 
 def query_sample_report(
     reader: DatabaseReader,
-    partyno: str,
+    partyno: str = "",
+    billno: str = "",
+    rate_custcode: str = "",
     from_date: str = "",
     to_date: str = "",
     gold_rate3: float = 0.0,
@@ -394,7 +405,14 @@ def query_sample_report(
 ) -> tuple[list[str], list[tuple], int, str]:
     """Return UI preview columns and paged rows for the Packing List report."""
     records, max_stones, customer_name = _compute_report_records(
-        reader, partyno, from_date=from_date, to_date=to_date, gold_rate3=gold_rate3, gold_rate2=gold_rate2
+        reader,
+        partyno=partyno,
+        billno=billno,
+        rate_custcode=rate_custcode,
+        from_date=from_date,
+        to_date=to_date,
+        gold_rate3=gold_rate3,
+        gold_rate2=gold_rate2,
     )
     cols = list(UI_PREVIEW_COLUMNS)
     for s_idx in range(1, max_stones + 1):
@@ -428,16 +446,26 @@ def query_sample_report(
 
 def export_sample_report_excel(
     reader: DatabaseReader,
-    partyno: str,
-    out_path: Path,
+    partyno: str = "",
+    out_path: Path | None = None,
+    billno: str = "",
+    rate_custcode: str = "",
     from_date: str = "",
     to_date: str = "",
     gold_rate3: float = 0.0,
     gold_rate2: float = 0.0,
 ) -> int:
     """Export the exact 210-column Packing List .xlsx workbook with live Excel formulas."""
+    assert out_path is not None
     records, _, _ = _compute_report_records(
-        reader, partyno, from_date=from_date, to_date=to_date, gold_rate3=gold_rate3, gold_rate2=gold_rate2
+        reader,
+        partyno=partyno,
+        billno=billno,
+        rate_custcode=rate_custcode,
+        from_date=from_date,
+        to_date=to_date,
+        gold_rate3=gold_rate3,
+        gold_rate2=gold_rate2,
     )
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -474,13 +502,11 @@ def export_sample_report_excel(
         carat_sum_expr = "+".join(f"{col}{row_idx}" for col in carat_cols)
         row[6] = f"=F{row_idx}-({carat_sum_expr})/5"
 
-        # PurchaseTotalCost = MetalValue + Services + all StoneValues  (OLD .xls: =R5+U5+V5+...)
+        # PurchaseTotalCost = MetalValue + Services + all StoneValues (OLD FORMAT.xls: =R5+U5+V5+...)
         cost_terms = [
             f"R{row_idx}",
-            f"Z{row_idx}",
             f"AB{row_idx}",
             f"AD{row_idx}",
-            f"AF{row_idx}",
             *[f"{col}{row_idx}" for col in stone_val_cols],
         ]
         row[12] = "=" + "+".join(cost_terms)
@@ -491,13 +517,7 @@ def export_sample_report_excel(
         row[16] = f"=G{row_idx}"
         row[17] = f"=Q{row_idx}*{gold_rate3}"
 
-        if rec["_goldwt"] > 0:
-            row[22] = rec["SupplierAddWtItemID"]
-            row[23] = rec["SupplierAddWtTransPurity"]
-            row[24] = rec["SupplierItemGrossWt"]
-            row[25] = f"=Y{row_idx}*{gold_rate3}"
-
-        # ServiceItemID1Value (AB / MC VALUE): (NET WT * (WSPER - 92)%) * GoldRate2, or MetalQty * 300
+        # ServiceItemID1Value (AB): (G*(WSPER-92)%)*GoldRate2 when WSPER > 92, else Q*300
         row[26] = rec["ServiceItemID1"]
         wsper = rec["_wsper"]
         if wsper > 92.0:
@@ -508,16 +528,15 @@ def export_sample_report_excel(
         row[28] = rec["ServiceItemID2"]
         row[29] = rec["ServiceItemID2Value"]
 
-        if rec["_goldwt"] > 0:
-            row[30] = rec["ServiceItemID3"]
-            row[31] = f"=Y{row_idx}*300"
-
         for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
             base = 42 + s_idx * 8
             row[base : base + 7] = list(st[:7])
             c_col = get_column_letter(base + 5)
             row[base + 7] = f"={c_col}{row_idx}*{s_rate}"
 
+        row[202] = rec["HallMarking"]
+        row[203] = rec["KARIMONYTAGNO"]
+        row[205] = rec["ORDER SITE"] or None
         row[207] = rec["HUID1"] or None
         row[208] = rec["HUID2"] or None
         row[209] = rec["VEND DESIGN"] or None
