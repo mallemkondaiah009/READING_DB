@@ -258,13 +258,21 @@ def _compute_report_records(
                 p_col_map = {k.lower(): k for k in param_rows[0].keys()}
                 joy_hm_rate = float(_row_get(param_rows[0], p_col_map, "Joy_HM_rate", 0.0))
 
+        sm_cols = {r[1].lower(): r[1] for r in conn.execute('PRAGMA table_info("STONE_MAST");').fetchall()}
+        joy_stone_col = (
+            sm_cols.get("joy_stone_code")
+            or sm_cols.get("joynewcode")
+            or sm_cols.get("joycode")
+        )
+        joy_select = f'sm."{joy_stone_col}" AS "JOYSTONE"' if joy_stone_col else 'NULL AS "JOYSTONE"'
+
         item_list = list({str(r["ITEMNO"] or "").strip() for r in stock_rows})
         it_ph = ",".join("?" for _ in item_list)
         stone_by_item_tag: dict[tuple[str, object], list[sqlite3.Row]] = {}
         for st in conn.execute(
             f"""
             SELECT ss."ITEMNO", ss."TAG", ss."SCODE", ss."SWT", ss."SPCS",
-                   sm."STONEUNIT", sm."dstonegroup3"
+                   sm."STONEUNIT", sm."dstonegroup3", {joy_select}
             FROM "STOCK_STONE" ss
             JOIN "STONE_MAST" sm ON ss."SCODE" = sm."SITEMNO"
             WHERE TRIM(ss."ITEMNO") IN ({it_ph})
@@ -278,6 +286,8 @@ def _compute_report_records(
     seen_keys: set[str] = set()
     records: list[dict] = []
     max_stones = 0
+    stone_freq: dict[str, int] = {}
+    stone_order_key: dict[str, tuple[str, str]] = {}
 
     for r in stock_rows:
         itemno = str(_row_get(r, stock_col_map, "ITEMNO", "")).strip()
@@ -305,9 +315,8 @@ def _compute_report_records(
         mhpcs = float(_row_get(r, stock_col_map, "_im_mhpcs", 0.0))
         mhrate = float(_row_get(r, stock_col_map, "_im_mhrate", 0.0))
 
-        # Group stones by SCODE (keeps Polki 'P' and Chakri 'CK' separate instead of merging under dstonegroup3='F')
-        stone_groups: list[tuple[object, ...]] = []
-        stone_rates: list[float] = []
+        stone_groups_by_code: dict[str, tuple[object, ...]] = {}
+        stone_rates_by_code: dict[str, float] = {}
         xstoneamt = 0.0
         total_stone_carats = 0.0
         st_rows = sorted(
@@ -317,6 +326,8 @@ def _compute_report_records(
         idx = 0
         while idx < len(st_rows):
             row_scode = str(st_rows[idx]["SCODE"] or "").strip().upper()
+            dgroup3 = str(st_rows[idx]["dstonegroup3"] or "")
+            joy_stone_code = str(st_rows[idx]["JOYSTONE"] or "").strip() or row_scode
             vswt = 0.0
             vspcs = 0
             st_amt = 0.0
@@ -332,12 +343,19 @@ def _compute_report_records(
             st_amt = round(st_amt, 2)
             xstoneamt += st_amt
             cut_val = "ANMOL" if row_scode in ("CK", "CKP", "P") else "DEFAULT"
-            stone_groups.append(
-                (row_scode, "DEFAULT", "DEFAULT", "DEFAULT", round(vswt, 3), vspcs or 1, cut_val, st_amt)
+            stone_groups_by_code[row_scode] = (
+                joy_stone_code,
+                "DEFAULT",
+                "DEFAULT",
+                "DEFAULT",
+                round(vswt, 3),
+                vspcs or 1,
+                cut_val,
+                st_amt,
             )
-            stone_rates.append(rate)
-
-        max_stones = max(max_stones, len(stone_groups))
+            stone_rates_by_code[row_scode] = rate
+            stone_freq[row_scode] = stone_freq.get(row_scode, 0) + 1
+            stone_order_key.setdefault(row_scode, (dgroup3, row_scode))
 
         # OLD FORMAT.xls + BC WT (STOCK.GOLDWT = Backchain Weight):
         # STOCK.GRWT includes GOLDWT, so GrossWeight (without BC) = GRWT - GOLDWT
@@ -358,9 +376,7 @@ def _compute_report_records(
 
         if goldwt > 0:
             bc_gold_val = round(goldwt * gold_rate3, 4)
-            vtotal += bc_gold_val
             bc_mc_val = round(goldwt * 300.0, 3)
-            vtotal += bc_mc_val
 
         # Making (AB / ServiceItemID1Value):
         # 1) If CUST_WSMC.WSPER > 92 -> (base_wt * (WSPER - 92)%) * GoldRate(MC)
@@ -421,8 +437,8 @@ def _compute_report_records(
                 "KARIMONYTAGNO": tag,
                 "ORDER SITE": ourdesignno,
                 "VEND DESIGN": vend_design,
-                "stones": stone_groups,
-                "stone_rates": stone_rates,
+                "stones_by_code": stone_groups_by_code,
+                "stone_rates_by_code": stone_rates_by_code,
                 "_goldwt": goldwt,
                 "_wsper": wsper,
                 "_making_rate": making_rate,
@@ -430,6 +446,18 @@ def _compute_report_records(
                 "_making_gr_nt": making_gr_nt,
             }
         )
+
+    # Align each stone code to a consistent slot across all rows (common stones first)
+    ordered_codes = sorted(
+        stone_freq.keys(),
+        key=lambda sc: (-stone_freq[sc], stone_order_key[sc]),
+    )[:20]
+    max_stones = len(ordered_codes)
+    for rec in records:
+        s_map = rec.pop("stones_by_code")
+        r_map = rec.pop("stone_rates_by_code")
+        rec["stones"] = [s_map[sc] if sc in s_map else None for sc in ordered_codes]
+        rec["stone_rates"] = [r_map.get(sc, 0.0) for sc in ordered_codes]
 
     return records, max_stones, customer_name
 
@@ -464,8 +492,9 @@ def _build_210_values_row(rec: dict) -> list[object]:
     row[31] = rec["ServiceItemID3Value"] or ""
 
     for s_idx, st in enumerate(rec["stones"][:20]):
-        base = 42 + s_idx * 8
-        row[base : base + 8] = list(st)
+        if st is not None:
+            base = 42 + s_idx * 8
+            row[base : base + 8] = list(st)
 
     row[202] = rec["HallMarking"]
     row[203] = rec["KARIMONYTAGNO"]
@@ -564,13 +593,11 @@ def export_sample_report_excel(
         row[7] = f"=F{row_idx}+Y{row_idx}"
         row[8] = f"=G{row_idx}+Y{row_idx}"
 
-        # PurchaseTotalCost = MetalValue + BC_Val + Services + all StoneValues
+        # PurchaseTotalCost = MetalValue + Making + HM + all StoneValues (excludes Backchain Z & AF)
         cost_terms = [
             f"R{row_idx}",
-            f"Z{row_idx}",
             f"AB{row_idx}",
             f"AD{row_idx}",
-            f"AF{row_idx}",
             *[f"{col}{row_idx}" for col in stone_val_cols],
         ]
         row[12] = "=" + "+".join(cost_terms)
@@ -608,10 +635,11 @@ def export_sample_report_excel(
             row[31] = f"=Y{row_idx}*300"
 
         for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
-            base = 42 + s_idx * 8
-            row[base : base + 7] = list(st[:7])
-            c_col = get_column_letter(base + 5)
-            row[base + 7] = f"={c_col}{row_idx}*{s_rate}"
+            if st is not None:
+                base = 42 + s_idx * 8
+                row[base : base + 7] = list(st[:7])
+                c_col = get_column_letter(base + 5)
+                row[base + 7] = f"={c_col}{row_idx}*{s_rate}"
 
         row[202] = rec["HallMarking"]
         row[203] = rec["KARIMONYTAGNO"]
