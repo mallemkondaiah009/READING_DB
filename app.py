@@ -10,7 +10,7 @@ import flet as ft
 
 from db import PARTYNO_FILTER_TABLES, DatabaseReader
 from mdb_sync import DEFAULT_TABLES, sync_mdb_to_sqlite
-from report_service import export_sample_report_excel, query_sample_report
+from report_service import export_sample_report_excel, get_gst_percentage, query_sample_report
 from ui_grid import COL_WIDTH, build_grid_controls
 
 BASE_DIR = (
@@ -57,10 +57,9 @@ def main(page: ft.Page) -> None:
         "table_filter": "",
         "partyno_filter": "",
         "report_billno": "",
-        "report_from_date": "",
-        "report_to_date": "",
-        "report_gold_rate3": 11850.52,
-        "report_gold_rate2": 12514.5,
+        "report_rate_mode": "without_gst",
+        "report_gold_rate_with_gst": 0.0,
+        "report_gold_rate_without_gst": 11850.52,
         "page_size": 25,
         "page_index": 0,
         "total_rows": 0,
@@ -89,7 +88,21 @@ def main(page: ft.Page) -> None:
 
     selected_title = ft.Text("Select a table", size=18, weight=ft.FontWeight.BOLD)
     FIELD_PAD = ft.Padding.symmetric(horizontal=10, vertical=10)
-    FIELD_HEIGHT = 42
+    FIELD_HEIGHT = 46
+    LABEL_STYLE = ft.TextStyle(size=12)
+    FIELD_BORDER = {
+        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
+            border_radius=8,
+            side=ft.BorderSide(1, ft.Colors.GREY_400),
+        ),
+        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
+            border_radius=8,
+            side=ft.BorderSide(1.5, ft.Colors.INDIGO),
+        ),
+    }
+    CHK_CONSTRAINTS = ft.BoxConstraints(max_height=28, max_width=32)
+    PLAIN_SUFFIX = ft.Container(width=0, height=28)
+    PLAIN_CONSTRAINTS = ft.BoxConstraints(max_height=28, max_width=2)
 
     partyno_field = ft.TextField(
         label="Party No",
@@ -97,9 +110,12 @@ def main(page: ft.Page) -> None:
         prefix_icon=ft.Icons.PERSON_SEARCH,
         dense=True,
         height=FIELD_HEIGHT,
-        width=200,
-        text_size=13,
-        visible=False,
+        width=180,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=PLAIN_SUFFIX,
+        suffix_icon_size_constraints=PLAIN_CONSTRAINTS,
         content_padding=FIELD_PAD,
     )
     report_billno_field = ft.TextField(
@@ -107,49 +123,48 @@ def main(page: ft.Page) -> None:
         hint_text="e.g. 691",
         dense=True,
         height=FIELD_HEIGHT,
-        width=130,
-        text_size=13,
-        visible=False,
+        width=120,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=PLAIN_SUFFIX,
+        suffix_icon_size_constraints=PLAIN_CONSTRAINTS,
         content_padding=FIELD_PAD,
     )
-    report_from_date = ft.TextField(
-        label="From Date",
-        hint_text="YYYY-MM-DD",
+    report_without_gst_chk = ft.Checkbox(
+        value=True,
+        scale=0.85,
+        tooltip="Use Gold Rate (Without GST) for calculations",
+    )
+    report_with_gst_chk = ft.Checkbox(
+        value=False,
+        scale=0.85,
+        tooltip="Use Gold Rate (With GST) for calculations",
+    )
+    report_gold_with_gst_field = ft.TextField(
+        label="Gold Rate (With GST)",
+        value="",
         dense=True,
         height=FIELD_HEIGHT,
-        width=135,
-        text_size=13,
-        visible=False,
+        width=185,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=report_with_gst_chk,
+        suffix_icon_size_constraints=CHK_CONSTRAINTS,
         content_padding=FIELD_PAD,
     )
-    report_to_date = ft.TextField(
-        label="To Date",
-        hint_text="YYYY-MM-DD",
-        dense=True,
-        height=FIELD_HEIGHT,
-        width=135,
-        text_size=13,
-        visible=False,
-        content_padding=FIELD_PAD,
-    )
-    report_gold3_field = ft.TextField(
-        label="92% Rate",
+    report_gold_without_gst_field = ft.TextField(
+        label="Gold Rate (Without GST)",
         value="11850.52",
         dense=True,
         height=FIELD_HEIGHT,
-        width=120,
-        text_size=13,
-        visible=False,
-        content_padding=FIELD_PAD,
-    )
-    report_gold2_field = ft.TextField(
-        label="MC Rate",
-        value="12514.5",
-        dense=True,
-        height=FIELD_HEIGHT,
-        width=120,
-        text_size=13,
-        visible=False,
+        width=195,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=report_without_gst_chk,
+        suffix_icon_size_constraints=CHK_CONSTRAINTS,
         content_padding=FIELD_PAD,
     )
     report_customer_box = ft.TextField(
@@ -158,10 +173,21 @@ def main(page: ft.Page) -> None:
         read_only=True,
         dense=True,
         height=FIELD_HEIGHT,
-        width=150,
-        text_size=13,
-        visible=False,
+        width=130,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=PLAIN_SUFFIX,
+        suffix_icon_size_constraints=PLAIN_CONSTRAINTS,
         content_padding=FIELD_PAD,
+    )
+    filter_controls_row = ft.Row(
+        [],
+        spacing=10,
+        run_spacing=10,
+        wrap=True,
+        expand=True,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
     export_excel_btn = ft.OutlinedButton(
         "Export Excel",
@@ -258,39 +284,31 @@ def main(page: ft.Page) -> None:
         offset = state["page_index"] * limit
 
         if state["view_mode"] == "sample_report":
-            partyno_field.visible = False
-            report_billno_field.visible = True
-            report_from_date.visible = True
-            report_to_date.visible = True
-            report_gold3_field.visible = True
-            report_gold2_field.visible = True
             export_excel_btn.visible = True
 
+            active_rate = _active_gold_rate()
             cols, rows, total, customer_name = query_sample_report(
                 reader,
                 billno=state["report_billno"],
-                from_date=state["report_from_date"],
-                to_date=state["report_to_date"],
-                gold_rate3=state["report_gold_rate3"],
-                gold_rate2=state["report_gold_rate2"],
+                gold_rate3=active_rate,
+                gold_rate2=active_rate,
                 limit=limit,
                 offset=offset,
             )
             report_customer_box.value = customer_name
-            report_customer_box.visible = bool(customer_name)
+            ctrls: list[ft.Control] = [report_billno_field]
+            if customer_name:
+                ctrls.append(report_customer_box)
+            ctrls.extend([report_gold_with_gst_field, report_gold_without_gst_field])
+            filter_controls_row.controls = ctrls
             selected_title.value = REPORT_NAME
             export_excel_btn.disabled = total == 0
         else:
-            report_billno_field.visible = False
-            report_from_date.visible = False
-            report_to_date.visible = False
-            report_gold3_field.visible = False
-            report_gold2_field.visible = False
-            report_customer_box.visible = False
             export_excel_btn.visible = False
 
             table = state["selected_table"]
             if not table:
+                filter_controls_row.controls = []
                 header_row.controls = []
                 grid_list_view.controls = []
                 selected_title.value = "Select a table"
@@ -303,7 +321,7 @@ def main(page: ft.Page) -> None:
                 return
 
             has_partyno = table.upper() in PARTYNO_FILTER_TABLES
-            partyno_field.visible = has_partyno
+            filter_controls_row.controls = [partyno_field] if has_partyno else []
             cols, rows, total = reader.query_table(
                 table,
                 partyno=state["partyno_filter"] if has_partyno else "",
@@ -422,6 +440,11 @@ def main(page: ft.Page) -> None:
 
         tables = reader.list_tables()
         state["tables"] = tables
+        if state["report_gold_rate_without_gst"] > 0 and state["report_gold_rate_with_gst"] == 0.0:
+            gst_per = get_gst_percentage(reader)
+            with_gst = round(state["report_gold_rate_without_gst"] * (1.0 + gst_per / 100.0), 2)
+            state["report_gold_rate_with_gst"] = with_gst
+            report_gold_with_gst_field.value = f"{with_gst:.2f}"
         if select_first or (state["selected_table"] not in [t[0] for t in tables]):
             non_empty = [t[0] for t in tables if t[1] > 0]
             state["selected_table"] = non_empty[0] if non_empty else (tables[0][0] if tables else None)
@@ -535,6 +558,13 @@ def main(page: ft.Page) -> None:
         except ValueError:
             return 0.0
 
+    def _active_gold_rate() -> float:
+        return (
+            state["report_gold_rate_with_gst"]
+            if state["report_rate_mode"] == "with_gst"
+            else state["report_gold_rate_without_gst"]
+        )
+
     def on_table_search(e: ft.ControlEvent) -> None:
         state["table_filter"] = e.control.value or ""
         render_table_list()
@@ -546,10 +576,48 @@ def main(page: ft.Page) -> None:
 
     def on_report_filter_change(_: ft.ControlEvent) -> None:
         state["report_billno"] = report_billno_field.value or ""
-        state["report_from_date"] = report_from_date.value or ""
-        state["report_to_date"] = report_to_date.value or ""
-        state["report_gold_rate3"] = _parse_rate(report_gold3_field.value)
-        state["report_gold_rate2"] = _parse_rate(report_gold2_field.value)
+        state["page_index"] = 0
+        refresh_table_data()
+
+    def on_gold_with_gst_change(_: ft.ControlEvent) -> None:
+        with_gst = _parse_rate(report_gold_with_gst_field.value)
+        gst_per = get_gst_percentage(reader)
+        if with_gst > 0:
+            without_gst = round(with_gst / (1.0 + gst_per / 100.0), 2)
+            report_gold_without_gst_field.value = f"{without_gst:.2f}"
+        else:
+            without_gst = 0.0
+            report_gold_without_gst_field.value = ""
+        state["report_gold_rate_with_gst"] = with_gst
+        state["report_gold_rate_without_gst"] = without_gst
+        state["page_index"] = 0
+        refresh_table_data()
+
+    def on_gold_without_gst_change(_: ft.ControlEvent) -> None:
+        without_gst = _parse_rate(report_gold_without_gst_field.value)
+        gst_per = get_gst_percentage(reader)
+        if without_gst > 0:
+            with_gst = round(without_gst * (1.0 + gst_per / 100.0), 2)
+            report_gold_with_gst_field.value = f"{with_gst:.2f}"
+        else:
+            with_gst = 0.0
+            report_gold_with_gst_field.value = ""
+        state["report_gold_rate_without_gst"] = without_gst
+        state["report_gold_rate_with_gst"] = with_gst
+        state["page_index"] = 0
+        refresh_table_data()
+
+    def on_without_gst_chk_change(_: ft.ControlEvent) -> None:
+        state["report_rate_mode"] = "without_gst"
+        report_without_gst_chk.value = True
+        report_with_gst_chk.value = False
+        state["page_index"] = 0
+        refresh_table_data()
+
+    def on_with_gst_chk_change(_: ft.ControlEvent) -> None:
+        state["report_rate_mode"] = "with_gst"
+        report_without_gst_chk.value = False
+        report_with_gst_chk.value = True
         state["page_index"] = 0
         refresh_table_data()
 
@@ -578,10 +646,10 @@ def main(page: ft.Page) -> None:
                     dest,
                     billno,
                     "",
-                    state["report_from_date"],
-                    state["report_to_date"],
-                    state["report_gold_rate3"],
-                    state["report_gold_rate2"],
+                    "",
+                    "",
+                    _active_gold_rate(),
+                    _active_gold_rate(),
                 )
                 notify(f"Exported {count:,} rows to {dest}")
             except Exception as ex:
@@ -611,14 +679,12 @@ def main(page: ft.Page) -> None:
     partyno_field.on_change = on_partyno_change
     report_billno_field.on_submit = on_report_filter_change
     report_billno_field.on_change = on_report_filter_change
-    report_from_date.on_submit = on_report_filter_change
-    report_from_date.on_change = on_report_filter_change
-    report_to_date.on_submit = on_report_filter_change
-    report_to_date.on_change = on_report_filter_change
-    report_gold3_field.on_submit = on_report_filter_change
-    report_gold3_field.on_change = on_report_filter_change
-    report_gold2_field.on_submit = on_report_filter_change
-    report_gold2_field.on_change = on_report_filter_change
+    report_without_gst_chk.on_change = on_without_gst_chk_change
+    report_with_gst_chk.on_change = on_with_gst_chk_change
+    report_gold_with_gst_field.on_submit = on_gold_with_gst_change
+    report_gold_with_gst_field.on_change = on_gold_with_gst_change
+    report_gold_without_gst_field.on_submit = on_gold_without_gst_change
+    report_gold_without_gst_field.on_change = on_gold_without_gst_change
     export_excel_btn.on_click = on_export_excel
     page_size_dropdown.on_select = on_page_size
     first_btn.on_click = lambda _: go_page(absolute=0)
@@ -741,29 +807,17 @@ def main(page: ft.Page) -> None:
                             ],
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
-                        ft.Row(
-                            [
-                                ft.Row(
-                                    [
-                                        partyno_field,
-                                        report_billno_field,
-                                        report_customer_box,
-                                        report_from_date,
-                                        report_to_date,
-                                        report_gold3_field,
-                                        report_gold2_field,
-                                    ],
-                                    spacing=8,
-                                    run_spacing=8,
-                                    wrap=True,
-                                    expand=True,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                ),
-                                export_excel_btn,
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            vertical_alignment=ft.CrossAxisAlignment.START,
-                            spacing=10,
+                        ft.Container(
+                            content=ft.Row(
+                                [
+                                    filter_controls_row,
+                                    export_excel_btn,
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                spacing=12,
+                            ),
+                            padding=ft.Padding.only(top=8),
                         ),
                     ],
                     spacing=8,

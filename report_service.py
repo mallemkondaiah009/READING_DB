@@ -303,13 +303,15 @@ def _compute_report_records(
         ntwt = float(_row_get(r, stock_col_map, "NTWT", 0.0))
         goldwt = float(_row_get(r, stock_col_map, "GOLDWT", 0.0))
         ourdesignno = _row_get(r, stock_col_map, "DESC1", "")
-        design_code = str(_row_get(r, stock_col_map, "DESIGNCODE", "")).strip()
-        design_no = _row_get(r, stock_col_map, "DESIGNNO", "")
-        vend_design = (
-            f"{design_code}-{design_no}"
-            if design_code and design_no not in ("", 0, None)
-            else (design_code or _row_get(r, stock_col_map, "DESC2", ""))
-        )
+        vend_design = str(_row_get(r, stock_col_map, "VEND DESIGN", "") or "").strip()
+        if not vend_design:
+            design_code = str(_row_get(r, stock_col_map, "DESIGNCODE", "")).strip()
+            design_no = _row_get(r, stock_col_map, "DESIGNNO", "")
+            vend_design = (
+                f"{design_code}-{design_no}"
+                if design_code and design_no not in ("", 0, None)
+                else (design_code or _row_get(r, stock_col_map, "DESC2", ""))
+            )
         huid1 = _row_get(r, stock_col_map, "huidno1", "")
         huid2 = _row_get(r, stock_col_map, "huidno2", "")
         mhpcs = float(_row_get(r, stock_col_map, "_im_mhpcs", 0.0))
@@ -385,9 +387,10 @@ def _compute_report_records(
         wsper, _ws_rate, making_rate, making_gr_nt, ws_gr_nt = wsmc_map.get(
             (custcode, itemno.upper()), (0.0, 0.0, 0.0, "", "")
         )
+        eff_mc_rate = gold_rate2 if gold_rate2 > 0 else gold_rate3
         if wsper > 92.0:
             ws_base_wt = calc_grwt if ws_gr_nt == "GR WT" else gold_net_wt
-            mc_val = round((ws_base_wt * ((wsper - 92.0) / 100.0)) * gold_rate2, 4)
+            mc_val = round((ws_base_wt * ((wsper - 92.0) / 100.0)) * eff_mc_rate, 4)
         elif making_rate > 0.0:
             mc_base_wt = calc_grwt if making_gr_nt == "GR WT" else gold_net_wt
             mc_val = round(mc_base_wt * making_rate, 4)
@@ -505,6 +508,24 @@ def _build_210_values_row(rec: dict) -> list[object]:
     return row
 
 
+def get_gst_percentage(reader: DatabaseReader) -> float:
+    """Return GST percentage from PARAM.GST_per (defaults to 3.0 if unavailable)."""
+    if not reader.exists():
+        return 3.0
+    with closing(reader.connect()) as conn:
+        has_param = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='PARAM';"
+        ).fetchone()
+        if not has_param:
+            return 3.0
+        row = conn.execute('SELECT * FROM "PARAM" LIMIT 1;').fetchone()
+        if not row:
+            return 3.0
+        p_col_map = {k.lower(): k for k in row.keys()}
+        gst_per = float(_row_get(row, p_col_map, "GST_per", 0.0) or 0.0)
+        return gst_per if gst_per > 0.0 else 3.0
+
+
 def query_sample_report(
     reader: DatabaseReader,
     partyno: str = "",
@@ -618,9 +639,10 @@ def export_sample_report_excel(
         row[26] = rec["ServiceItemID1"]
         wsper = rec["_wsper"]
         making_rate = rec["_making_rate"]
+        eff_mc_rate = gold_rate2 if gold_rate2 > 0 else gold_rate3
         if wsper > 92.0:
             base_col = "F" if rec["_ws_gr_nt"] == "GR WT" else "G"
-            row[27] = f"=({base_col}{row_idx}*({wsper}-92)%)*{gold_rate2}"
+            row[27] = f"=({base_col}{row_idx}*({wsper}-92)%)*{eff_mc_rate}"
         elif making_rate > 0.0:
             base_col = "F" if rec["_making_gr_nt"] == "GR WT" else "G"
             row[27] = f"={base_col}{row_idx}*{making_rate}"
