@@ -60,6 +60,7 @@ def main(page: ft.Page) -> None:
         "report_rate_mode": "without_gst",
         "report_gold_rate_with_gst": 0.0,
         "report_gold_rate_without_gst": 11850.52,
+        "report_mc_92_rate": 10902.4784,
         "page_size": 25,
         "page_index": 0,
         "total_rows": 0,
@@ -165,6 +166,19 @@ def main(page: ft.Page) -> None:
         border=FIELD_BORDER,
         suffix_icon=report_without_gst_chk,
         suffix_icon_size_constraints=CHK_CONSTRAINTS,
+        content_padding=FIELD_PAD,
+    )
+    report_mc_92_field = ft.TextField(
+        label="92% MC",
+        value="10902.4784",
+        dense=True,
+        height=FIELD_HEIGHT,
+        width=130,
+        text_size=12.5,
+        label_style=LABEL_STYLE,
+        border=FIELD_BORDER,
+        suffix_icon=PLAIN_SUFFIX,
+        suffix_icon_size_constraints=PLAIN_CONSTRAINTS,
         content_padding=FIELD_PAD,
     )
     report_customer_box = ft.TextField(
@@ -291,7 +305,7 @@ def main(page: ft.Page) -> None:
                 reader,
                 billno=state["report_billno"],
                 gold_rate3=active_rate,
-                gold_rate2=active_rate,
+                gold_rate2=state["report_mc_92_rate"],
                 limit=limit,
                 offset=offset,
             )
@@ -299,7 +313,7 @@ def main(page: ft.Page) -> None:
             ctrls: list[ft.Control] = [report_billno_field]
             if customer_name:
                 ctrls.append(report_customer_box)
-            ctrls.extend([report_gold_with_gst_field, report_gold_without_gst_field])
+            ctrls.extend([report_gold_with_gst_field, report_gold_without_gst_field, report_mc_92_field])
             filter_controls_row.controls = ctrls
             selected_title.value = REPORT_NAME
             export_excel_btn.disabled = total == 0
@@ -579,6 +593,11 @@ def main(page: ft.Page) -> None:
         state["page_index"] = 0
         refresh_table_data()
 
+    def _sync_mc_92_from_without_gst(without_gst: float) -> None:
+        mc_92 = round(without_gst * 0.92, 4) if without_gst > 0 else 0.0
+        state["report_mc_92_rate"] = mc_92
+        report_mc_92_field.value = f"{mc_92:.4f}".rstrip("0").rstrip(".") if mc_92 > 0 else ""
+
     def on_gold_with_gst_change(_: ft.ControlEvent) -> None:
         with_gst = _parse_rate(report_gold_with_gst_field.value)
         gst_per = get_gst_percentage(reader)
@@ -590,6 +609,7 @@ def main(page: ft.Page) -> None:
             report_gold_without_gst_field.value = ""
         state["report_gold_rate_with_gst"] = with_gst
         state["report_gold_rate_without_gst"] = without_gst
+        _sync_mc_92_from_without_gst(without_gst)
         state["page_index"] = 0
         refresh_table_data()
 
@@ -604,6 +624,12 @@ def main(page: ft.Page) -> None:
             report_gold_with_gst_field.value = ""
         state["report_gold_rate_without_gst"] = without_gst
         state["report_gold_rate_with_gst"] = with_gst
+        _sync_mc_92_from_without_gst(without_gst)
+        state["page_index"] = 0
+        refresh_table_data()
+
+    def on_mc_92_change(_: ft.ControlEvent) -> None:
+        state["report_mc_92_rate"] = _parse_rate(report_mc_92_field.value)
         state["page_index"] = 0
         refresh_table_data()
 
@@ -649,7 +675,7 @@ def main(page: ft.Page) -> None:
                     "",
                     "",
                     _active_gold_rate(),
-                    _active_gold_rate(),
+                    state["report_mc_92_rate"],
                 )
                 notify(f"Exported {count:,} rows to {dest}")
             except Exception as ex:
@@ -685,6 +711,8 @@ def main(page: ft.Page) -> None:
     report_gold_with_gst_field.on_change = on_gold_with_gst_change
     report_gold_without_gst_field.on_submit = on_gold_without_gst_change
     report_gold_without_gst_field.on_change = on_gold_without_gst_change
+    report_mc_92_field.on_submit = on_mc_92_change
+    report_mc_92_field.on_change = on_mc_92_change
     export_excel_btn.on_click = on_export_excel
     page_size_dropdown.on_select = on_page_size
     first_btn.on_click = lambda _: go_page(absolute=0)

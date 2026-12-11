@@ -219,7 +219,7 @@ def _compute_report_records(
             custcodes.add(rate_custcode)
         placeholders = ",".join("?" for _ in custcodes)
 
-        wsmc_map: dict[tuple[str, str], tuple[float, float, float, str, str]] = {}
+        wsmc_map: dict[tuple[str, str], tuple[float, float, float, str, str, float]] = {}
         wsmc_rows = conn.execute(
             f'SELECT * FROM "CUST_WSMC" WHERE TRIM("ACT_CODE") IN ({placeholders});',
             list(custcodes),
@@ -232,12 +232,17 @@ def _compute_report_records(
                     _row_get(wr, wsmc_col_map, "GROUPDESC", "")
                     or _row_get(wr, wsmc_col_map, "ITEMNO", "")
                 ).strip().upper()
+                bcmc_val = float(
+                    _row_get(wr, wsmc_col_map, "BCMC", 0.0)
+                    or _row_get(wr, wsmc_col_map, "BC_MC", 0.0)
+                )
                 wsmc_map[(act_code, item_key)] = (
                     float(_row_get(wr, wsmc_col_map, "WSPER", 0.0)),
                     float(_row_get(wr, wsmc_col_map, "WS_RATE", 0.0)),
                     float(_row_get(wr, wsmc_col_map, "MAKING_RATE", 0.0)),
                     str(_row_get(wr, wsmc_col_map, "MAKING_GR_NT", "")).strip().upper(),
                     str(_row_get(wr, wsmc_col_map, "WS_GR_NT", "")).strip().upper(),
+                    bcmc_val,
                 )
 
         stonerate_map: dict[tuple[str, str], float] = {}
@@ -264,7 +269,13 @@ def _compute_report_records(
             or sm_cols.get("joynewcode")
             or sm_cols.get("joycode")
         )
+        joy_chakri_col = sm_cols.get("joy_stone_code_chakri")
         joy_select = f'sm."{joy_stone_col}" AS "JOYSTONE"' if joy_stone_col else 'NULL AS "JOYSTONE"'
+        joy_chakri_select = (
+            f'sm."{joy_chakri_col}" AS "JOYSTONE_CHAKRI"'
+            if joy_chakri_col
+            else 'NULL AS "JOYSTONE_CHAKRI"'
+        )
 
         item_list = list({str(r["ITEMNO"] or "").strip() for r in stock_rows})
         it_ph = ",".join("?" for _ in item_list)
@@ -272,7 +283,7 @@ def _compute_report_records(
         for st in conn.execute(
             f"""
             SELECT ss."ITEMNO", ss."TAG", ss."SCODE", ss."SWT", ss."SPCS",
-                   sm."STONEUNIT", sm."dstonegroup3", {joy_select}
+                   sm."STONEUNIT", sm."dstonegroup3", {joy_select}, {joy_chakri_select}
             FROM "STOCK_STONE" ss
             JOIN "STONE_MAST" sm ON ss."SCODE" = sm."SITEMNO"
             WHERE TRIM(ss."ITEMNO") IN ({it_ph})
@@ -325,11 +336,22 @@ def _compute_report_records(
             stone_by_item_tag.get((itemno, tag), []),
             key=lambda sr: (str(sr["dstonegroup3"] or ""), str(sr["SCODE"] or "").strip().upper()),
         )
+        has_chakri_or_polki = any(
+            str(sr["SCODE"] or "").strip().upper() in ("CK", "CKP", "P")
+            for sr in st_rows
+        )
         idx = 0
         while idx < len(st_rows):
             row_scode = str(st_rows[idx]["SCODE"] or "").strip().upper()
             dgroup3 = str(st_rows[idx]["dstonegroup3"] or "")
-            joy_stone_code = str(st_rows[idx]["JOYSTONE"] or "").strip() or row_scode
+            if has_chakri_or_polki:
+                joy_stone_code = (
+                    str(st_rows[idx]["JOYSTONE_CHAKRI"] or "").strip()
+                    or str(st_rows[idx]["JOYSTONE"] or "").strip()
+                    or row_scode
+                )
+            else:
+                joy_stone_code = str(st_rows[idx]["JOYSTONE"] or "").strip() or row_scode
             vswt = 0.0
             vspcs = 0
             st_amt = 0.0
@@ -344,7 +366,11 @@ def _compute_report_records(
             total_stone_carats += vswt
             st_amt = round(st_amt, 2)
             xstoneamt += st_amt
-            cut_val = "ANMOL" if row_scode in ("CK", "CKP", "P") else "DEFAULT"
+            cut_val = (
+                "ANMOL"
+                if (joy_stone_code.upper().endswith("RC") or row_scode in ("CK", "CKP", "P"))
+                else "DEFAULT"
+            )
             stone_groups_by_code[row_scode] = (
                 joy_stone_code,
                 "DEFAULT",
@@ -362,35 +388,40 @@ def _compute_report_records(
         # OLD FORMAT.xls + BC WT (STOCK.GOLDWT = Backchain Weight):
         # STOCK.GRWT includes GOLDWT, so GrossWeight (without BC) = GRWT - GOLDWT
         # NetWeight = GrossWeight - SUM(StoneCarats) / 5
+        # R (PTLMetalItemID1Value) uses 92% rate in all rows (gold_rate2 or gold_rate3 * 0.92)
+        eff_92_rate = gold_rate2 if gold_rate2 > 0 else round(gold_rate3 * 0.92, 4)
         calc_grwt = round(grwt - goldwt, 3)
         calc_ntwt = round(calc_grwt - (total_stone_carats / 5.0), 3)
         gold_net_wt = calc_ntwt
-        gold_val = round(gold_net_wt * gold_rate3, 4)
+        gold_val = round(gold_net_wt * eff_92_rate, 4)
         vtotal = gold_val
 
+        wsper, _ws_rate, making_rate, making_gr_nt, ws_gr_nt, bcmc = wsmc_map.get(
+            (custcode, itemno.upper()), (0.0, 0.0, 0.0, "", "", 0.0)
+        )
+
         # Backchain (BC WT = STOCK.GOLDWT > 0):
+        # Z = BC_WT * GoldRate, AF = BC_WT * BCMC (default 300)
         bc_type = "SMIS22K-NOR" if goldwt > 0 else None
         bc_purity = 92 if goldwt > 0 else None
         bc_wt = round(goldwt, 3) if goldwt > 0 else None
         bc_gold_val = None
         bc_mc_code = "SAW_MC" if goldwt > 0 else None
         bc_mc_val = None
+        bc_mc_rate = bcmc if bcmc > 0.0 else 300.0
 
         if goldwt > 0:
             bc_gold_val = round(goldwt * gold_rate3, 4)
-            bc_mc_val = round(goldwt * 300.0, 3)
+            bc_mc_val = round(goldwt * bc_mc_rate, 3)
+            vtotal += bc_gold_val + bc_mc_val
 
         # Making (AB / ServiceItemID1Value):
-        # 1) If CUST_WSMC.WSPER > 92 -> (base_wt * (WSPER - 92)%) * GoldRate(MC)
+        # 1) If CUST_WSMC.WSPER > 92 -> (base_wt * (WSPER - 92)%) * GoldRate (gold_rate3)
         # 2) Else if CUST_WSMC.MAKING_RATE > 0 -> base_wt * MAKING_RATE
-        # 3) Else -> NetWeight * 300 (OLD FORMAT.xls Row 6)
-        wsper, _ws_rate, making_rate, making_gr_nt, ws_gr_nt = wsmc_map.get(
-            (custcode, itemno.upper()), (0.0, 0.0, 0.0, "", "")
-        )
-        eff_mc_rate = gold_rate2 if gold_rate2 > 0 else gold_rate3
+        # 3) Else -> NetWeight * 300
         if wsper > 92.0:
             ws_base_wt = calc_grwt if ws_gr_nt == "GR WT" else gold_net_wt
-            mc_val = round((ws_base_wt * ((wsper - 92.0) / 100.0)) * eff_mc_rate, 4)
+            mc_val = round((ws_base_wt * ((wsper - 92.0) / 100.0)) * gold_rate3, 4)
         elif making_rate > 0.0:
             mc_base_wt = calc_grwt if making_gr_nt == "GR WT" else gold_net_wt
             mc_val = round(mc_base_wt * making_rate, 4)
@@ -409,15 +440,15 @@ def _compute_report_records(
 
         records.append(
             {
-                "PurchID": itemno,
-                "JobID": item_tag,
+                "PurchID": None,
+                "JobID": None,
                 "FGItemCode": None,
                 "JADesignCode": None,
                 "OrnamentPcs": 1,
-                "GrossWeight": calc_grwt,
-                "NetWeight": calc_ntwt,
-                "IGCertificateNum": round(grwt, 3),
-                "AddWeight_ItemID": round(calc_ntwt + goldwt, 3),
+                "GrossWeight": round(grwt, 3),
+                "NetWeight": round(grwt - (total_stone_carats / 5.0), 3),
+                "IGCertificateNum": None,
+                "AddWeight_ItemID": None,
                 "PurchaseTotalCost": grand_total,
                 "PTLMetalItemID1": "GOLD_92",
                 "PTLMetalIsPrimary": "YES",
@@ -447,6 +478,7 @@ def _compute_report_records(
                 "_making_rate": making_rate,
                 "_ws_gr_nt": ws_gr_nt,
                 "_making_gr_nt": making_gr_nt,
+                "_bc_mc_rate": bc_mc_rate,
             }
         )
 
@@ -468,15 +500,15 @@ def _compute_report_records(
 def _build_210_values_row(rec: dict) -> list[object]:
     """Build a 210-column row of computed values matching PACKING_LIST_HEADERS."""
     row: list[object] = [""] * len(PACKING_LIST_HEADERS)
-    row[0] = rec["PurchID"]
-    row[1] = rec["JobID"]
+    row[0] = rec["PurchID"] or ""
+    row[1] = rec["JobID"] or ""
     row[2] = rec["FGItemCode"] or ""
     row[3] = rec["JADesignCode"] or ""
     row[4] = rec["OrnamentPcs"]
     row[5] = rec["GrossWeight"]
     row[6] = rec["NetWeight"]
-    row[7] = rec["IGCertificateNum"]
-    row[8] = rec["AddWeight_ItemID"]
+    row[7] = rec["IGCertificateNum"] or ""
+    row[8] = rec["AddWeight_ItemID"] or ""
     row[12] = rec["PurchaseTotalCost"]
     row[13] = rec["PTLMetalItemID1"]
     row[14] = rec["PTLMetalIsPrimary"]
@@ -611,23 +643,31 @@ def export_sample_report_excel(
         # NetWeight = GrossWeight - SUM(StoneCarats)/5  (OLD .xls: =K5-(Y5+...)/5)
         carat_sum_expr = "+".join(f"{col}{row_idx}" for col in carat_cols)
         row[6] = f"=F{row_idx}-({carat_sum_expr})/5"
-        row[7] = f"=F{row_idx}+Y{row_idx}"
-        row[8] = f"=G{row_idx}+Y{row_idx}"
+        row[7] = None
+        row[8] = None
 
-        # PurchaseTotalCost = MetalValue + Making + HM + all StoneValues (excludes Backchain Z & AF)
+        # PurchaseTotalCost = MetalValue + Making + HM + populated StoneValues (+ Backchain Z & AF when With BC)
+        active_stone_cols = [
+            stone_val_cols[s_idx]
+            for s_idx, st in enumerate(rec["stones"][:20])
+            if st is not None
+        ]
         cost_terms = [
             f"R{row_idx}",
             f"AB{row_idx}",
             f"AD{row_idx}",
-            *[f"{col}{row_idx}" for col in stone_val_cols],
+            *[f"{col}{row_idx}" for col in active_stone_cols],
         ]
+        if rec["_goldwt"] > 0:
+            cost_terms.extend([f"Z{row_idx}", f"AF{row_idx}"])
         row[12] = "=" + "+".join(cost_terms)
 
+        eff_92_rate = gold_rate2 if gold_rate2 > 0 else round(gold_rate3 * 0.92, 4)
         row[13] = rec["PTLMetalItemID1"]
         row[14] = rec["PTLMetalIsPrimary"]
         row[15] = rec["PTLMetalItemID1TransPur"]
-        row[16] = f"=G{row_idx}"
-        row[17] = f"=Q{row_idx}*{gold_rate3}"
+        row[16] = f"=G{row_idx}-Y{row_idx}" if rec["_goldwt"] > 0 else f"=G{row_idx}"
+        row[17] = f"=Q{row_idx}*{eff_92_rate}"
 
         if rec["_goldwt"] > 0:
             row[22] = rec["SupplierAddWtItemID"]
@@ -639,13 +679,13 @@ def export_sample_report_excel(
         row[26] = rec["ServiceItemID1"]
         wsper = rec["_wsper"]
         making_rate = rec["_making_rate"]
-        eff_mc_rate = gold_rate2 if gold_rate2 > 0 else gold_rate3
+        gr_expr = f"(F{row_idx}-Y{row_idx})" if rec["_goldwt"] > 0 else f"F{row_idx}"
         if wsper > 92.0:
-            base_col = "F" if rec["_ws_gr_nt"] == "GR WT" else "G"
-            row[27] = f"=({base_col}{row_idx}*({wsper}-92)%)*{eff_mc_rate}"
+            base_expr = gr_expr if rec["_ws_gr_nt"] == "GR WT" else f"Q{row_idx}"
+            row[27] = f"=({base_expr}*({wsper}-92)%)*{gold_rate3}"
         elif making_rate > 0.0:
-            base_col = "F" if rec["_making_gr_nt"] == "GR WT" else "G"
-            row[27] = f"={base_col}{row_idx}*{making_rate}"
+            base_expr = gr_expr if rec["_making_gr_nt"] == "GR WT" else f"Q{row_idx}"
+            row[27] = f"={base_expr}*{making_rate}"
         else:
             row[27] = f"=Q{row_idx}*300"
 
@@ -654,7 +694,7 @@ def export_sample_report_excel(
 
         if rec["_goldwt"] > 0:
             row[30] = rec["ServiceItemID3"]
-            row[31] = f"=Y{row_idx}*300"
+            row[31] = f"=Y{row_idx}*{rec['_bc_mc_rate']}"
 
         for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
             if st is not None:
