@@ -36,7 +36,7 @@ DEFAULT_PASSWORD = "mannkd"
 
 
 def main(page: ft.Page) -> None:
-    page.title = "Shreeji MDB -> SQLite Explorer"
+    page.title = "JOY"
     page.window.width = 1280
     page.window.height = 820
     page.window.min_width = 640
