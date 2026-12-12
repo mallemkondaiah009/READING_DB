@@ -628,9 +628,6 @@ def export_sample_report_excel(
         cell.alignment = header_align
         cell.border = cell_border
 
-    carat_cols = [get_column_letter(43 + i * 8 + 4) for i in range(20)]
-    stone_val_cols = [get_column_letter(43 + i * 8 + 7) for i in range(20)]
-
     for row_idx, rec in enumerate(records, start=2):
         row = [None] * len(PACKING_LIST_HEADERS)
         row[0] = rec["PurchID"]
@@ -639,69 +636,35 @@ def export_sample_report_excel(
         row[3] = rec["JADesignCode"]
         row[4] = rec["OrnamentPcs"]
         row[5] = rec["GrossWeight"]
-
-        # NetWeight = GrossWeight - SUM(StoneCarats)/5  (OLD .xls: =K5-(Y5+...)/5)
-        carat_sum_expr = "+".join(f"{col}{row_idx}" for col in carat_cols)
-        row[6] = f"=F{row_idx}-({carat_sum_expr})/5"
+        row[6] = rec["NetWeight"]
         row[7] = None
         row[8] = None
-
-        # PurchaseTotalCost = MetalValue + Making + HM + populated StoneValues (+ Backchain Z & AF when With BC)
-        active_stone_cols = [
-            stone_val_cols[s_idx]
-            for s_idx, st in enumerate(rec["stones"][:20])
-            if st is not None
-        ]
-        cost_terms = [
-            f"R{row_idx}",
-            f"AB{row_idx}",
-            f"AD{row_idx}",
-            *[f"{col}{row_idx}" for col in active_stone_cols],
-        ]
-        if rec["_goldwt"] > 0:
-            cost_terms.extend([f"Z{row_idx}", f"AF{row_idx}"])
-        row[12] = "=" + "+".join(cost_terms)
-
-        eff_92_rate = gold_rate2 if gold_rate2 > 0 else round(gold_rate3 * 0.92, 4)
+        row[12] = rec["PurchaseTotalCost"]
         row[13] = rec["PTLMetalItemID1"]
         row[14] = rec["PTLMetalIsPrimary"]
         row[15] = rec["PTLMetalItemID1TransPur"]
-        row[16] = f"=G{row_idx}-Y{row_idx}" if rec["_goldwt"] > 0 else f"=G{row_idx}"
-        row[17] = f"=Q{row_idx}*{eff_92_rate}"
+        row[16] = rec["PTLMetalItemID1Qty"]
+        row[17] = rec["PTLMetalItemID1Value"]
 
         if rec["_goldwt"] > 0:
             row[22] = rec["SupplierAddWtItemID"]
             row[23] = rec["SupplierAddWtTransPurity"]
             row[24] = rec["SupplierItemGrossWt"]
-            row[25] = f"=Y{row_idx}*{gold_rate3}"
+            row[25] = rec["SupplierItemValue"]
 
-        # ServiceItemID1Value (AB): WSPER > 92 -> %, else MAKING_RATE > 0 -> per-gram, else Q*300
         row[26] = rec["ServiceItemID1"]
-        wsper = rec["_wsper"]
-        making_rate = rec["_making_rate"]
-        gr_expr = f"(F{row_idx}-Y{row_idx})" if rec["_goldwt"] > 0 else f"F{row_idx}"
-        if wsper > 92.0:
-            base_expr = gr_expr if rec["_ws_gr_nt"] == "GR WT" else f"Q{row_idx}"
-            row[27] = f"=({base_expr}*({wsper}-92)%)*{gold_rate3}"
-        elif making_rate > 0.0:
-            base_expr = gr_expr if rec["_making_gr_nt"] == "GR WT" else f"Q{row_idx}"
-            row[27] = f"={base_expr}*{making_rate}"
-        else:
-            row[27] = f"=Q{row_idx}*300"
-
+        row[27] = rec["ServiceItemID1Value"]
         row[28] = rec["ServiceItemID2"]
         row[29] = rec["ServiceItemID2Value"]
 
         if rec["_goldwt"] > 0:
             row[30] = rec["ServiceItemID3"]
-            row[31] = f"=Y{row_idx}*{rec['_bc_mc_rate']}"
+            row[31] = rec["ServiceItemID3Value"]
 
-        for s_idx, (st, s_rate) in enumerate(zip(rec["stones"][:20], rec["stone_rates"][:20])):
+        for s_idx, st in enumerate(rec["stones"][:20]):
             if st is not None:
                 base = 42 + s_idx * 8
-                row[base : base + 7] = list(st[:7])
-                c_col = get_column_letter(base + 5)
-                row[base + 7] = f"={c_col}{row_idx}*{s_rate}"
+                row[base : base + 8] = list(st)
 
         row[202] = rec["HallMarking"]
         row[203] = rec["KARIMONYTAGNO"]
