@@ -385,12 +385,12 @@ def _compute_report_records(
             stone_freq[row_scode] = stone_freq.get(row_scode, 0) + 1
             stone_order_key.setdefault(row_scode, (dgroup3, row_scode))
 
-        # OLD FORMAT.xls + BC WT (STOCK.GOLDWT = Backchain Weight):
-        # STOCK.GRWT includes GOLDWT, so GrossWeight (without BC) = GRWT - GOLDWT
-        # NetWeight = GrossWeight - SUM(StoneCarats) / 5
+        # STOCK.GRWT = main ornament gross weight (without BC); STOCK.GOLDWT = Backchain Weight (BC WT)
+        # Report GrossWeight = GRWT + GOLDWT, NetWeight = (GRWT + GOLDWT) - SUM(StoneCarats) / 5
+        # PTLMetalItemID1Qty (Q) = GRWT - SUM(StoneCarats) / 5 (main ornament net weight without BC)
         # R (PTLMetalItemID1Value) uses 92% rate in all rows (gold_rate2 or gold_rate3 * 0.92)
         eff_92_rate = gold_rate2 if gold_rate2 > 0 else round(gold_rate3 * 0.92, 4)
-        calc_grwt = round(grwt - goldwt, 3)
+        calc_grwt = round(grwt, 3)
         calc_ntwt = round(calc_grwt - (total_stone_carats / 5.0), 3)
         gold_net_wt = calc_ntwt
         gold_val = round(gold_net_wt * eff_92_rate, 4)
@@ -445,8 +445,8 @@ def _compute_report_records(
                 "FGItemCode": None,
                 "JADesignCode": None,
                 "OrnamentPcs": 1,
-                "GrossWeight": round(grwt, 3),
-                "NetWeight": round(grwt - (total_stone_carats / 5.0), 3),
+                "GrossWeight": round(grwt + goldwt, 3),
+                "NetWeight": round(grwt + goldwt - (total_stone_carats / 5.0), 3),
                 "IGCertificateNum": None,
                 "AddWeight_ItemID": None,
                 "PurchaseTotalCost": grand_total,
